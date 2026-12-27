@@ -160,9 +160,9 @@ class BrowserRepository(private val context: Context) {
      */
     private suspend fun backupCorruptValues(preferences: Preferences) {
         val targets: List<kotlin.Pair<Preferences.Key<String>, String>> = listOf(
-            Keys.tabs to "tabs_backup",
-            Keys.history to "history_backup",
-            Keys.bookmarks to "bookmarks_backup",
+            kotlin.Pair(Keys.tabs, "tabs_backup"),
+            kotlin.Pair(Keys.history, "history_backup"),
+            kotlin.Pair(Keys.bookmarks, "bookmarks_backup"),
         )
         val corrupt = targets.filter { (key, _) ->
             val raw = preferences[key]
