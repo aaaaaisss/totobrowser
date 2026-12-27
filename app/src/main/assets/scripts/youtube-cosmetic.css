@@ -1,0 +1,23 @@
+/* 旧ねこぶらうざの GENERIC_HIDE_CSS を再利用（cosmetic層）。
+   セレクタは公開DOMに対する一般的な広告枠の指定。 */
+ytd-ad-slot-renderer, ytd-promoted-video-renderer, ytd-promoted-sparkles-web-renderer,
+ytd-display-ad-renderer, ytd-action-companion-ad-renderer, ytd-companion-slot-renderer,
+ytd-in-feed-ad-layout-renderer, ad-slot-renderer, ytm-companion-ad-renderer,
+ytm-promoted-sparkles-text-search-renderer, ytm-promoted-sparkles-web-renderer, ytm-promoted-video-renderer,
+.ytp-ad-module, .video-ads, #player-ads, .ytp-ad-overlay-container,
+ytd-rich-item-renderer:has(> ytd-ad-slot-renderer),
+ytd-shorts:has(> .ytd-reel-video-renderer > ytd-ad-slot-renderer),
+.ytp-ad-text-overlay, .ytp-ad-preview-container, .ytp-ad-image-overlay,
+[data-ad], [aria-label="広告"], .adsbygoogle, .taboola-container, .outbrain-widget {
+    display: none !important;
+    visibility: hidden !important;
+    height: 0 !important;
+    width: 0 !important;
+    opacity: 0 !important;
+    pointer-events: none !important;
+}
+
+/* 貫通した広告は末尾へ送るまでの一瞬も見せない */
+.html5-video-player.ad-showing video, .html5-video-player.ad-interrupting video {
+    opacity: 0 !important;
+}
