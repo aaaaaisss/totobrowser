@@ -812,12 +812,12 @@ class BrowserWebViewRegistry(
         installYoutubeServiceWorkerBlocker()
         webViewClient = SecureClient(tabId)
         webChromeClient = SecureChromeClient(tabId)
-            // 広告ブロックのトグルは広告層だけを止める。メディア通知・自動再開・速度維持は動画機能側として常時有効。
-            // document-start scriptはWebView生成時に登録されるため、切替は新規タブから反映される。
-            AdBlockInjector.inject(
-                this,
-                if (settings.adBlockingEnabled) AdBlockInjector.Layers() else AdBlockInjector.Layers.ALL_OFF
-            )
+        // 広告ブロックのトグルは広告層だけを止める。メディア通知・自動再開・速度維持は動画機能側として常時有効。
+        // document-start scriptはWebView生成時に登録されるため、切替は新規タブから反映される。
+        AdBlockInjector.inject(
+            this,
+            if (settings.adBlockingEnabled) AdBlockInjector.Layers() else AdBlockInjector.Layers.ALL_OFF
+        )
         if (YOUTUBE_SAVE_DATA && settings.adBlockingEnabled && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             runCatching {
                 WebViewCompat.addDocumentStartJavaScript(
