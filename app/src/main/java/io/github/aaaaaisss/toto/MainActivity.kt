@@ -50,6 +50,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var normalWebContentHost: FrameLayout
     private lateinit var composeOverlayView: ComposeView
     private var normalWebContentBoundsReady = false
+    /** Composeが最後に計測したページ矩形。復帰時にhost geometryを再確定するために保持する。 */
+    private var lastNormalWebContentBounds: Rect? = null
     // WebView本体は画面全体に置く。サイト内のfixed/overlay要素を親Viewで切らず、
     // 入力だけをComposeが計測したページ領域へ制限する。
     private var pageTouchLeft = 0
@@ -327,6 +329,7 @@ class MainActivity : ComponentActivity() {
         else composeOverlayView.bringToFront()
         val current = normalWebContentHost.layoutParams as? FrameLayout.LayoutParams ?: return
         normalWebContentBoundsReady = true
+        lastNormalWebContentBounds = Rect(left, top, left + width, top + height)
         pageTouchLeft = left
         pageTouchTop = top
         pageTouchRight = left + width
@@ -491,6 +494,10 @@ class MainActivity : ComponentActivity() {
     // 破棄後に発火して死んだActivityを触らないよう、onDestroyで取り消せる形で保持する。
     private val webContentRefresh = Runnable {
         if (isDestroyed) return@Runnable
+        if (::appRoot.isInitialized) {
+            appRoot.requestLayout()
+            appRoot.invalidate()
+        }
         if (::normalWebContentHost.isInitialized) {
             for (i in 0 until normalWebContentHost.childCount) {
                 normalWebContentHost.getChildAt(i).apply {
@@ -499,10 +506,65 @@ class MainActivity : ComponentActivity() {
                     invalidate()
                 }
             }
+            normalWebContentHost.forceLayout()
             normalWebContentHost.requestLayout()
+            normalWebContentHost.invalidate()
         }
+        if (::composeOverlayView.isInitialized) composeOverlayView.invalidate()
         val tabId = attachedNormalTabId ?: videoControlsTabId
-        if (tabId != null) videoControlsRegistry?.dispatchViewportResize(tabId)
+        if (tabId != null) {
+            videoControlsRegistry?.resumeWebViewRendering(tabId)
+            videoControlsRegistry?.dispatchViewportResize(tabId)
+        }
+    }
+
+    /**
+     * バックグラウンド/PiPから戻った時のgeometry再確定。
+     * 離脱中にPiP展開（host全画面化・root padding 0・Compose非表示）のまま
+     * 終了通知を取りこぼすと、復帰後にページが上へ寄って下半分が黒く残る。
+     * PiPでないのに展開状態が残っていればここで復旧し、insetsとhost矩形を
+     * 最後に計測したページ矩形へ戻して再レイアウト・再描画を促す。
+     */
+    private fun restoreGeometryAfterReturn(source: String) {
+        if (isDestroyed || isInPictureInPictureMode) return
+        val stalePipExpansion = pipSavedHostParams != null
+        if (stalePipExpansion) {
+            videoControlsTabId?.let { tabId -> videoControlsRegistry?.restoreInlinePipContent(tabId) }
+            restoreWebContentAfterPip()
+        }
+        if (fullscreenContainer == null && ::composeOverlayView.isInitialized) {
+            composeOverlayView.visibility = View.VISIBLE
+        }
+        if (::appRoot.isInitialized) ViewCompat.requestApplyInsets(appRoot)
+        // Composeの再計測が来なくても、最後のページ矩形へhostを戻す。
+        val bounds = lastNormalWebContentBounds
+        if (fullscreenContainer == null && bounds != null && ::normalWebContentHost.isInitialized) {
+            val current = normalWebContentHost.layoutParams as? FrameLayout.LayoutParams
+            if (current != null && (current.leftMargin != bounds.left || current.topMargin != bounds.top ||
+                    current.width != bounds.width() || current.height != bounds.height())
+            ) {
+                current.leftMargin = bounds.left
+                current.topMargin = bounds.top
+                current.width = bounds.width()
+                current.height = bounds.height()
+                normalWebContentHost.layoutParams = current
+            }
+            if (normalWebContentHost.childCount > 0 && normalWebContentBoundsReady) {
+                normalWebContentHost.visibility = View.VISIBLE
+            }
+        }
+        scheduleWebContentRefresh()
+        if (stalePipExpansion || webMediaPlaying) {
+            CrashDiagnostics.record(
+                "resume_geometry",
+                "source=$source\nstalePipExpansion=$stalePipExpansion" +
+                    "\nroot=${if (::appRoot.isInitialized) appRoot.width.toString() + "x" + appRoot.height else "?"}" +
+                    "\nrootPadding=${if (::appRoot.isInitialized) listOf(appRoot.paddingLeft, appRoot.paddingTop, appRoot.paddingRight, appRoot.paddingBottom).joinToString(",") else "?"}" +
+                    "\nhost=${if (::normalWebContentHost.isInitialized) normalWebContentHost.width.toString() + "x" + normalWebContentHost.height + "@" + normalWebContentHost.left + "," + normalWebContentHost.top else "?"}" +
+                    "\nbounds=${bounds?.toShortString().orEmpty()}" +
+                    "\nfullscreen=${fullscreenContainer != null}\nplaying=$webMediaPlaying"
+            )
+        }
     }
 
     /** PiPから戻った直後はWebViewが小さいサイズのまま描画されることがあるため、再レイアウトを促す。 */
@@ -798,8 +860,16 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         if (!isInPictureInPictureMode) {
             pictureInPictureTransitionRequested = false
+            restoreGeometryAfterReturn("onResume")
             refreshVideoControlsVisibility()
         }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // PiPを閉じて戻った場合など、onResumeだけではsurface再生成が
+        // 間に合わないことがあるため、フォーカス復帰でも再描画を促す。
+        if (hasFocus && !isInPictureInPictureMode) restoreGeometryAfterReturn("windowFocus")
     }
 
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
@@ -830,6 +900,16 @@ class MainActivity : ComponentActivity() {
             }
             restoreWebContentAfterPip()
             if (fullscreenContainer == null && ::composeOverlayView.isInitialized) composeOverlayView.visibility = View.VISIBLE
+            // 隔離CSSの解除JSがサイズ復帰前に走るとページ側viewportが小さいまま
+            // 残ることがあるため、少し遅らせてもう一度だけ解除と再描画を行う。
+            // その間に再びPiPへ入っていたら何もしない。
+            val exitTabId = videoControlsTabId
+            window.decorView.postDelayed({
+                if (!isDestroyed && !isInPictureInPictureMode && pipSavedHostParams == null) {
+                    if (exitTabId != null) videoControlsRegistry?.restoreInlinePipContent(exitTabId)
+                    restoreGeometryAfterReturn("pipExitDelayed")
+                }
+            }, 600L)
             scheduleWebContentRefresh()
             refreshVideoControlsVisibility()
         }

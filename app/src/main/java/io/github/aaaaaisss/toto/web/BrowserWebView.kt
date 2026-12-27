@@ -438,14 +438,32 @@ class BrowserWebViewRegistry(
               try {
                 var videos=Array.from(document.querySelectorAll('video'));
                 if(!videos.length) return false;
-                var active=videos.find(function(v){return !v.paused && !v.ended && v.readyState>0;}) ||
-                           videos.slice().sort(function(a,b){
-                             return (b.getBoundingClientRect().width*b.getBoundingClientRect().height) -
-                                    (a.getBoundingClientRect().width*a.getBoundingClientRect().height);
-                           })[0];
+                var STYLE_ID='__toto_browser_inline_pip_style';
+                // PiP遷移完了後にもう一度prepareが走る。その時点でYouTubeが対象を
+                // pauseしていたりviewportが縮んでいたりしても、固定済みの対象を
+                // 別リールへ差し替えない。隔離中か再生中の既存対象は維持する。
+                var existing=window.__totoBrowserInlinePipVideo;
+                var alreadyIsolated=!!document.getElementById(STYLE_ID);
+                var active=null;
+                if(existing && existing.isConnected && (alreadyIsolated || !existing.paused)){
+                  active=existing;
+                } else {
+                  // DOM順の最初の再生中videoではなく、再生中・非ミュート・可視面積で選ぶ。
+                  // ショートの非アクティブリール（ミュート再生・画面外）を掴まないため。
+                  var bestScore=-1;
+                  videos.forEach(function(v){
+                    var r=v.getBoundingClientRect();
+                    var iw=Math.max(0,Math.min(r.right,window.innerWidth)-Math.max(r.left,0));
+                    var ih=Math.max(0,Math.min(r.bottom,window.innerHeight)-Math.max(r.top,0));
+                    var score=(r.width>0&&r.height>0)?(iw*ih):0;
+                    if(!v.paused && !v.ended && v.readyState>0) score+=1e12;
+                    if(!v.muted) score+=1e9;
+                    if(v.classList && v.classList.contains('html5-main-video')) score+=1e6;
+                    if(score>bestScore){bestScore=score;active=v;}
+                  });
+                }
                 if(!active) return false;
 
-                var STYLE_ID='__toto_browser_inline_pip_style';
                 var old=document.getElementById(STYLE_ID);
                 if(old) old.remove();
 
@@ -481,6 +499,8 @@ class BrowserWebViewRegistry(
                 document.documentElement.style.setProperty('--toto-pip-video-top',Math.round((ch-rh)/2)+'px');
                 active.setAttribute('data-toto-pip-video','1');
                 window.__totoBrowserInlinePipVideo=active;
+                // 自動再開側へ対象を固定させる（サイズ・比率判定に依存させない）。
+                if(window.__totoPinPipTarget) window.__totoPinPipTarget(active);
                 return true;
               } catch(e) {
                 return false;
@@ -504,6 +524,7 @@ class BrowserWebViewRegistry(
                 document.querySelectorAll('[data-toto-pip-ancestor]').forEach(function(e){
                   e.removeAttribute('data-toto-pip-ancestor');
                 });
+                if(window.__totoUnpinPipTarget) window.__totoUnpinPipTarget();
                 window.__totoBrowserInlinePipVideo=null;
               }catch(_e){}
             })();
@@ -560,7 +581,7 @@ class BrowserWebViewRegistry(
     fun seekVideo(tabId: String, seconds: Int) {
         val safeSeconds = seconds.coerceIn(-60, 60)
         entries[tabId]?.webView?.evaluateJavascript(
-            "document.querySelectorAll('video').forEach(function(v){v.currentTime=Math.max(0,Math.min(v.duration||Infinity,v.currentTime+$safeSeconds));});",
+            "(function(){var v=window.__totoBrowserInlinePipVideo;if(!v||!v.isConnected){v=Array.from(document.querySelectorAll('video')).find(function(x){return !x.paused&&!x.ended;})||document.querySelector('video');}if(v){v.currentTime=Math.max(0,Math.min(v.duration||Infinity,v.currentTime+$safeSeconds));}})();",
             null
         )
     }
@@ -571,7 +592,9 @@ class BrowserWebViewRegistry(
             """
             (function(){
               var media = Array.from(document.querySelectorAll('video'));
-              var active = media.find(function(v){ return !v.paused && !v.ended; }) || media[0];
+              var pinned = window.__totoBrowserInlinePipVideo;
+              var active = (pinned && pinned.isConnected) ? pinned
+                : (media.find(function(v){ return !v.paused && !v.ended; }) || media[0]);
               if (!active) return;
               var intent = (active.paused || active.ended) ? 'play' : 'pause';
               try { document.dispatchEvent(new CustomEvent('toto-user-intent', {detail: intent})); } catch (_) {}
@@ -584,6 +607,21 @@ class BrowserWebViewRegistry(
             """.trimIndent(),
             null
         )
+    }
+
+    /**
+     * バックグラウンド/PiPから戻った直後に、WebViewの描画とタイマーを再開させる。
+     * 離脱中にsurfaceが破棄されると、復帰後にページ上半分だけ描かれて
+     * 下半分が黒いまま残ることがあるため、再レイアウトと再描画を明示する。
+     */
+    fun resumeWebViewRendering(tabId: String) {
+        entries[tabId]?.webView?.apply {
+            runCatching { onResume() }
+            runCatching { resumeTimers() }
+            forceLayout()
+            requestLayout()
+            invalidate()
+        }
     }
 
     fun scrollBy(tabId: String, deltaY: Int) = entries[tabId]?.webView?.scrollBy(0, deltaY)

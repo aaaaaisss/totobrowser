@@ -59,7 +59,7 @@ object AdBlockInjector {
     private const val STATS_JS = """
         window.__totoAdStats = window.__totoAdStats || {
             pruneKeyHits: {}, pruneResponses: {}, adunitRewrites: 0,
-            adDetected: 0, skipClicks: 0, seekAssists: 0
+            adDetected: 0, skipClicks: 0, seekAssists: 0, firstAdDetectedMs: 0
         };
         function totoStatPrune(source) {
             try {
@@ -127,17 +127,68 @@ object AdBlockInjector {
             }
         }
 
-        // グローバル変数フック
+        // グローバル変数フック。
+        // configurable:trueだと、後続scriptの `var ytInitialPlayerResponse = {...}` 宣言時に
+        // accessorがdata propertyへ置き換えられ、setterを経由せず初期応答が素通りする
+        // （初回再生だけ広告が一瞬流れる原因）。configurable:falseにして宣言でも
+        // 置き換えられないようにし、代入は必ずsetterを通す。
         ['ytInitialPlayerResponse', 'ytInitialData'].forEach(name => {
             let val;
             try {
                 Object.defineProperty(window, name, {
                     get() { return val; },
                     set(v) { totoStatPrune('initial:' + name); pruneAds(v); val = v; },
-                    configurable: true
+                    configurable: false,
+                    enumerable: true
                 });
             } catch (e) {}
         });
+
+        // 初期応答が文字列JSON経由（ytplayer.config.args.raw_player_response等）で
+        // 渡る経路の穴埋め。player応答らしい形のものだけpruneし、通常のJSON.parseは素通しする。
+        const totoOrigJsonParse = JSON.parse;
+        JSON.parse = function(text, reviver) {
+            const result = totoOrigJsonParse.call(this, text, reviver);
+            try {
+                if (result && typeof result === 'object' &&
+                    ('adPlacements' in result || 'playerAds' in result || 'adSlots' in result ||
+                     (result.playabilityStatus && result.videoDetails))) {
+                    totoStatPrune('json-parse');
+                    pruneAds(result);
+                }
+            } catch (e) {}
+            return result;
+        };
+
+        // setterをすり抜けた初期データへの保険。読み込み直後の短時間だけ、
+        // 初期応答オブジェクトをin-placeでpruneし直す（同じオブジェクトは一度だけ）。
+        const totoEarlyPruned = new WeakSet();
+        let totoEarlyTicks = 0;
+        const totoEarlyTimer = setInterval(() => {
+            totoEarlyTicks++;
+            try {
+                [window.ytInitialPlayerResponse, window.ytInitialData].forEach(obj => {
+                    if (obj && typeof obj === 'object' && !totoEarlyPruned.has(obj)) {
+                        totoEarlyPruned.add(obj);
+                        totoStatPrune('early-poll');
+                        pruneAds(obj);
+                    }
+                });
+                const args = window.ytplayer && window.ytplayer.config && window.ytplayer.config.args;
+                if (args) {
+                    ['raw_player_response', 'player_response'].forEach(key => {
+                        const raw = args[key];
+                        if (typeof raw === 'string' && (raw.indexOf('adPlacements') >= 0 || raw.indexOf('playerAds') >= 0)) {
+                            const parsed = totoOrigJsonParse(raw);
+                            pruneAds(parsed);
+                            args[key] = JSON.stringify(parsed);
+                            totoStatPrune('early-poll:ytplayer-args');
+                        }
+                    });
+                }
+            } catch (e) {}
+            if (totoEarlyTicks >= 200) clearInterval(totoEarlyTimer);
+        }, 50);
     """
 
     private const val FETCH_HOOK_JS = """
@@ -226,7 +277,7 @@ object AdBlockInjector {
             const video = document.querySelector('video.html5-main-video') || document.querySelector('.html5-video-player video');
             const isAd = !!(player && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting')));
             // 測定は立ち上がりエッジだけ数える（ポーリング回数を数えない）。
-            if (isAd && !totoWasAd) { try { window.__totoAdStats.adDetected++; } catch (e) {} }
+            if (isAd && !totoWasAd) { try { const st = window.__totoAdStats; st.adDetected++; if (!st.firstAdDetectedMs) st.firstAdDetectedMs = Math.round(performance.now()); } catch (e) {} }
             totoWasAd = isAd;
             if (isAd) {
                 const skipBtn = document.querySelector('.ytp-ad-skip-button, .ytp-skip-ad-button, .ytp-ad-skip-button-modern, .ytp-ad-skip-button-container button');
@@ -295,6 +346,62 @@ object AdBlockInjector {
             }
         }, true);
 
+        // PiP対象videoの固定。PiP開始時点の主videoを明示的に保持し、PiP中は
+        // その要素だけを再生維持の対象にする。PiP窓は小さく、サイズ・画面内比率の
+        // 判定では対象を外して止まったままになるため、固定中は判定に依存しない。
+        // 非アクティブなリールは固定対象でない限り決して蘇生させない。
+        let pipPinActive = false;
+        let pipPinnedVideo = null;
+        function pinnedVideo() {
+            if (pipPinnedVideo && pipPinnedVideo.isConnected) return pipPinnedVideo;
+            const g = window.__totoBrowserInlinePipVideo;
+            if (g && g instanceof HTMLVideoElement && g.isConnected) return g;
+            return null;
+        }
+        // 固定した要素がDOMから外れたら（YouTubeが要素を差し替えた場合）、
+        // 再生中・非ミュート・可視面積の大きい順に後継を選び、隔離属性も移す。
+        function followPipReplacement() {
+            if (!pipPinActive) return null;
+            const current = pinnedVideo();
+            if (current) { pipPinnedVideo = current; return current; }
+            let best = null, bestScore = -1;
+            document.querySelectorAll('video').forEach(v => {
+                const r = v.getBoundingClientRect();
+                let score = visibleRatio(v) * r.width * r.height;
+                if (!v.paused && !v.ended) score += 1e12;
+                if (!v.muted) score += 1e9;
+                if (v.classList && v.classList.contains('html5-main-video')) score += 1e6;
+                if (score > bestScore) { bestScore = score; best = v; }
+            });
+            if (!best) return null;
+            document.querySelectorAll('[data-toto-pip-video]').forEach(e => e.removeAttribute('data-toto-pip-video'));
+            let node = best;
+            while (node && node.nodeType === 1) { node.setAttribute('data-toto-pip-ancestor', '1'); node = node.parentElement; }
+            best.setAttribute('data-toto-pip-video', '1');
+            pipPinnedVideo = best;
+            window.__totoBrowserInlinePipVideo = best;
+            return best;
+        }
+        // ネイティブ側（prepareInlinePipContent）から呼ばれる。PiPへ入る操作自体が
+        // 「再生を続けたい」という意思表示なので、直前のタップ由来のpause推定は捨てる。
+        window.__totoPinPipTarget = function(v) {
+            if (v instanceof HTMLVideoElement) {
+                pipPinnedVideo = v;
+                window.__totoBrowserInlinePipVideo = v;
+            }
+            pipPinActive = true;
+            userIntent = null;
+            lastUserActionTime = 0;
+            const target = pinnedVideo();
+            if (target && target.paused && !target.ended) {
+                try { target.play().catch(() => {}); } catch (e) {}
+            }
+        };
+        window.__totoUnpinPipTarget = function() {
+            pipPinActive = false;
+            pipPinnedVideo = null;
+        };
+
         // 自動再開の対象は「今見えている主video」だけに限定する。
         // ショートのフィードでは複数videoが存在し、YouTube自身が非アクティブな
         // リールをpauseする。それを蘇生させると停止→再生のループになるため、
@@ -308,12 +415,14 @@ object AdBlockInjector {
         }
         function isPrimaryVideo(v) {
             if (!(v instanceof HTMLVideoElement)) return false;
+            if (pipPinActive) return v === pinnedVideo();
             if (v.muted && !adMutedByUs) return false;
             const r = v.getBoundingClientRect();
             if (r.width < 120 || r.height < 68) return false;
             return visibleRatio(v) >= 0.5;
         }
         function primaryVideo() {
+            if (pipPinActive) return followPipReplacement();
             let best = null, bestScore = -1;
             document.querySelectorAll('video').forEach(v => {
                 if (!isPrimaryVideo(v)) return;
@@ -328,18 +437,22 @@ object AdBlockInjector {
         document.addEventListener('pause', (e) => {
             const video = e.target;
             if (video.tagName !== 'VIDEO' || video.ended) return;
+            if (pipPinActive) followPipReplacement();
             if (!isPrimaryVideo(video)) return;
+            const isPinned = pipPinActive && video === pinnedVideo();
 
             const now = Date.now();
             const isRecentUserAction = (now - lastUserActionTime) < 3000;
 
             if (userIntent === 'pause') return;
-            if (isRecentUserAction) { userIntent = 'pause'; return; }
+            // PiP固定中は、PiPへ入る直前のタップを「止めたい意思」と推定しない。
+            // 明示pauseはtoto-user-intent経由のuserIntent==='pause'だけが担う。
+            if (isRecentUserAction && !isPinned) { userIntent = 'pause'; return; }
 
             const player = document.querySelector('.html5-video-player');
             if (player && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting'))) return;
 
-            setTimeout(() => {
+            const resume = () => {
                 if (video.paused && !video.ended && !video.seeking && userIntent !== 'pause' && isPrimaryVideo(video)) {
                     const player = document.querySelector('.html5-video-player');
                     const isAd = player && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting'));
@@ -347,7 +460,10 @@ object AdBlockInjector {
                         video.play().catch(() => {});
                     }
                 }
-            }, 400);
+            };
+            setTimeout(resume, 400);
+            // PiP遷移直後はYouTube側のpauseが遅れて届くことがあるため、固定中はもう一度だけ試す。
+            if (isPinned) setTimeout(resume, 1400);
         }, true);
 
         // 4. PiP対象videoの再生状態をAndroidへ通知する。
@@ -355,6 +471,7 @@ object AdBlockInjector {
         let lastReportedPlaying = null;
         function isRealPlayback(v) {
             if (!(v instanceof HTMLVideoElement) || v.paused || v.ended || v.readyState < 2) return false;
+            if (pipPinActive && v === pinnedVideo()) return true;
             if (v.muted && !adMutedByUs) return false;
             const r = v.getBoundingClientRect();
             return r.width >= 120 && r.height >= 68;
