@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- とと（魚）のつもりの仮アイコン。あとでちゃんと描く。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M22,54 C34,38 52,30 68,34 C80,37 88,45 92,54 C88,63 80,71 68,74 C52,78 34,70 22,54 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M24,54 L10,42 L14,54 L10,66 Z" />
+    <path
+        android:fillColor="#0E3A45"
+        android:pathData="M74,48 m-4,0 a4,4 0 1,0 8,0 a4,4 0 1,0 -8,0" />
+</vector>
