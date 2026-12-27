@@ -159,7 +159,7 @@ class BrowserRepository(private val context: Context) {
      * 退避済みバックアップは上書きしない（最初の破損原文を残す）。
      */
     private suspend fun backupCorruptValues(preferences: Preferences) {
-        val targets = listOf(
+        val targets: List<kotlin.Pair<Preferences.Key<String>, String>> = listOf(
             Keys.tabs to "tabs_backup",
             Keys.history to "history_backup",
             Keys.bookmarks to "bookmarks_backup",
@@ -172,7 +172,8 @@ class BrowserRepository(private val context: Context) {
         context.browserDataStore.edit { stored ->
             corrupt.forEach { (key, backupName) ->
                 val backupKey = stringPreferencesKey(backupName)
-                if (stored[backupKey] == null) stored[backupKey] = preferences[key]
+                val raw = preferences[key]
+                if (stored[backupKey] == null && raw != null) stored[backupKey] = raw
             }
         }
         CrashDiagnostics.record(

@@ -139,7 +139,8 @@ object BrowserDownloadDispatcher {
             val array = JSONArray(file.readText())
             for (index in 0 until array.length()) {
                 val item = array.optJSONObject(index) ?: continue
-                val id = item.optString("id").ifBlank { continue }
+                val id = item.optString("id")
+                if (id.isBlank()) continue
                 if (trackedDownloads.containsKey(id)) continue
                 trackedDownloads[id] = TrackedDownload(
                     id = id,

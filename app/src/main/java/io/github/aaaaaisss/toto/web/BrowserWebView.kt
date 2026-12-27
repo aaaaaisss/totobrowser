@@ -663,7 +663,7 @@ class BrowserWebViewRegistry(
         overScrollMode = View.OVER_SCROLL_NEVER
         isHorizontalScrollBarEnabled = false
         isVerticalScrollBarEnabled = false
-        settings.apply {
+        getSettings().apply {
             javaScriptEnabled = true
             domStorageEnabled = true
             // WebView専用UA分岐を避け、通常のモバイルChrome相当のページを要求する。
