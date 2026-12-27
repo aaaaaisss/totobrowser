@@ -17,7 +17,7 @@ class PipStateMachineTest {
 
     @Test
     fun `non-target reel pause is never auto-resumed`() {
-        // ねこぶらうざのショートPiPループの再発防止:
+        // ととぶらうざのショートPiPループの再発防止:
         // YouTubeが正当に止めた非アクティブリールを蘇生させない。
         val sm = pipPlaying()
         assertTrue(sm.onVideoPaused("reel-2", userInitiated = false).isEmpty())

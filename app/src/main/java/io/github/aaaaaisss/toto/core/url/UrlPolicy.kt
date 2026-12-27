@@ -40,6 +40,99 @@ object UrlPolicy {
         return h == d || h.endsWith(".$d")
     }
 
+    /** YouTube文書か。includeNoCookie / includeShortLink は用途で使い分ける。 */
+    fun isYoutubeUrl(
+        url: String?,
+        includeNoCookie: Boolean = false,
+        includeShortLink: Boolean = false,
+    ): Boolean = isYoutubeHost(hostOf(url), includeNoCookie, includeShortLink)
+
+    /** 設定値リスト（"https://www.example.com/path" 形式も可）のいずれかに host が一致するか。 */
+    fun hostMatchesAnyConfigured(host: String?, configured: List<String>): Boolean {
+        val h = host?.lowercase(Locale.ROOT)?.removePrefix("www.") ?: return false
+        return configured.any { entry ->
+            val normalized = entry.trim().lowercase(Locale.ROOT)
+                .removePrefix("https://").removePrefix("http://")
+                .removePrefix("www.").substringBefore('/')
+            normalized.isNotBlank() && hostMatches(h, normalized)
+        }
+    }
+
+    /**
+     * https URLか。hostの有無までは見ない接頭辞判定に留める。
+     * URI.host はアンダースコアやIDN（Unicode）ホストでnullになるため、
+     * ここでhost必須にすると正当な遷移まで塞いでしまう。
+     * hostまで必要な場面（ブリッジのオリジン検証等）は hostOf と組み合わせる。
+     */
+    fun isHttpsUrl(url: String?): Boolean =
+        url?.startsWith("https://", ignoreCase = true) == true
+
+    /** http / https のどちらか。外部アプリ起動判定の振り分けに使う。 */
+    fun isHttpOrHttpsUrl(url: String?): Boolean =
+        url?.let {
+            it.startsWith("http://", ignoreCase = true) ||
+                it.startsWith("https://", ignoreCase = true)
+        } == true
+
+    /** host単位のYouTube判定。URLを再解析したくない場面（ブリッジ検証）用。 */
+    fun isYoutubeHost(
+        host: String?,
+        includeNoCookie: Boolean = false,
+        includeShortLink: Boolean = false,
+    ): Boolean {
+        if (hostMatches(host, "youtube.com")) return true
+        if (includeNoCookie && hostMatches(host, "youtube-nocookie.com")) return true
+        if (includeShortLink && host?.lowercase(Locale.ROOT) == "youtu.be") return true
+        return false
+    }
+
+    /** YouTube Shorts文書か。 */
+    fun isYoutubeShortsUrl(url: String?): Boolean {
+        if (!isYoutubeUrl(url, includeNoCookie = true)) return false
+        return pathOf(url)?.startsWith("/shorts/") == true
+    }
+
+    /** Google翻訳経由の文書か（すでに翻訳済みページの再翻訳防止）。 */
+    fun isGoogleTranslateUrl(url: String?): Boolean =
+        hostOf(url) == "translate.google.com" && pathOf(url) == "/translate"
+
+    /** Google検索文書か。ccTLD（google.co.jp等）は対象外のままにする。 */
+    fun isGoogleSearchUrl(url: String?): Boolean =
+        hostMatches(hostOf(url), "google.com") && pathOf(url) == "/search"
+
+    /** Google検索の動画タブか（tbm=vid / udm=7）。 */
+    fun isGoogleVideoSearchUrl(url: String?): Boolean {
+        if (!isGoogleSearchUrl(url)) return false
+        val query = runCatching { URI(url ?: return false).rawQuery }.getOrNull().orEmpty()
+        return GOOGLE_VIDEO_SEARCH_QUERY.containsMatchIn(query)
+    }
+
+    /** 動画再生文書か（暗色化と映像面の競合回避の対象）。 */
+    fun isVideoPlaybackUrl(url: String?): Boolean =
+        isYoutubeUrl(url, includeNoCookie = true) || isGoogleVideoSearchUrl(url)
+
+    /**
+     * YouTube/GoogleVideo のService Workerスクリプト相当URLか。
+     * 以前はURL全体への部分文字列一致で、notyoutube.com/sw.js のような
+     * 無関係ホストやクエリ中の文字列まで遮断していたため、hostとpathで判定する。
+     */
+    fun isYoutubeServiceWorkerUrl(url: String?): Boolean {
+        val host = hostOf(url) ?: return false
+        val path = pathOf(url) ?: return false
+        if (hostMatches(host, "youtube.com")) {
+            return path == "/sw.js" || path.startsWith("/service_worker")
+        }
+        if (hostMatches(host, "googlevideo.com")) {
+            return path.endsWith(".js")
+        }
+        return false
+    }
+
+    private fun pathOf(url: String?): String? =
+        runCatching { URI(url ?: return null).path }.getOrNull()
+
+    private val GOOGLE_VIDEO_SEARCH_QUERY = Regex("(?:^|&)(?:tbm=vid|udm=7)(?:&|$)")
+
     private fun looksLikeHost(input: String): Boolean {
         if (input.any { it.isWhitespace() }) return false
         val hostPart = input.substringBefore('/').substringBefore('?').substringBefore('#')

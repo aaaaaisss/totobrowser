@@ -32,12 +32,29 @@ feature/  tabs, address, video（PipController状態機械）, adblock, settings
 app/      MainActivity（薄く。結線のみ）
 ```
 
-## MVP
+## 現在地（2026-12-27）
 
-タブ、アドレスバー検索、履歴/ブックマーク、ダウンロード、暗色化、
-PiP/動画速度、YouTube広告層（cosmetic + prune最小化から）。
+新規実装は取りやめ、neco-browser（maru: 鍵除去・ショートPiP修正・広告層分離済み）を
+ベースに置き換えた。上記原則は、今後の段階移行（docs/PLAN.md）の到達目標として使う。
+新規実装側で作った純粋ロジック（UrlPolicy / PipStateMachine / AdLayers）と単体テストは
+core パッケージに残してあり、段階2以降で本体へ接続する。
 
-後回し: 同期、拡張機能、フィルターリスト更新機構（ライセンス表示とセットで検討）。
+2026-12-27 磨き込み（担当: docs/・MainActivity・CrashDiagnostics・
+BrowserApplication・PipControlReceiver）:
+- PipStateMachineの接続可否を既存PiP経路と突き合わせて判断し、**今回は見送り**。
+  現在のメディア報告は集約真偽値のみでvideoの同一性・停止理由が無く、
+  video指定の実行口も無いため、MainActivity側だけで繋ぐと真実の置き場が
+  増えるだけになる。現状経路・接続点・段階移行案・実機確認項目は
+  docs/PIP_DESIGN.md に残した。接続はweb/側の同一性付き報告（段階A）から。
+- 担当ファイルの低リスク監査を実施（挙動変更なし）: PiP移行失敗の例外理由を
+  診断へ記録、破棄済みActivityへの遅延PiP要求と静的参照リークの遮断、
+  CrashDiagnosticsのSimpleDateFormat競合・既読キー蓄積・未捕捉例外時の
+  元ハンドラ保証、PipControlReceiverの未知action遮断と宛先不在の記録、
+  未使用import/write-onlyフィールドの除去。
+- 残課題: MediaSessionコールバックが動画を操作しない（対象video指定の
+  実行口とセットで直す）、再生中はメタデータ（タイトル/URL）が更新されない、
+  診断ログの全量読み書きが呼び出しスレッド上で行われる、
+  videoDimensions/Boundsのタブ別記録にタブ終了時の掃除口が無い。
 
 ## 広告ブロック実験順序
 
