@@ -8,7 +8,8 @@ data class AdLayers(
     val cosmeticCss: Boolean = true,
     val prune: Boolean = true,
     val skipAssist: Boolean = true,
-    val networkBlock: Boolean = false,
+    /** 広告配信ドメインへの通信遮断（ネイティブshouldInterceptRequest）。 */
+    val networkBlock: Boolean = true,
     val serviceWorkerKill: Boolean = true,
 ) {
     companion object {

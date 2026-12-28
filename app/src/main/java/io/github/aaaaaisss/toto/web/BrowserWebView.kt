@@ -104,6 +104,9 @@ class BrowserWebViewRegistry(
 
     private val entries = ConcurrentHashMap<String, Entry>()
 
+    /** document-start登録が効いているか。未対応時はonPageStartedでフォールバック注入する。 */
+    @Volatile private var adDocumentStartSupported: Boolean = true
+
     /**
      * JSブリッジのオリジン検証。ブリッジ自体は全ページに露出するため、呼び出し時に
      * 現在のトップ文書がHTTPSであることをネイティブ側で確認する。
@@ -499,6 +502,8 @@ class BrowserWebViewRegistry(
                 document.documentElement.style.setProperty('--toto-pip-video-top',Math.round((ch-rh)/2)+'px');
                 active.setAttribute('data-toto-pip-video','1');
                 window.__totoBrowserInlinePipVideo=active;
+                // PiP窓の小さい寸法をページへ見せない（プレーヤーが止まる経路を断つ）。
+                if(window.__totoSetPipViewportSpoof) window.__totoSetPipViewportSpoof(true);
                 // 自動再開側へ対象を固定させる（サイズ・比率判定に依存させない）。
                 if(window.__totoPinPipTarget) window.__totoPinPipTarget(active);
                 return true;
@@ -516,6 +521,7 @@ class BrowserWebViewRegistry(
             """
             (function(){
               try{
+                if(window.__totoSetPipViewportSpoof) window.__totoSetPipViewportSpoof(false);
                 var style=document.getElementById('__toto_browser_inline_pip_style');
                 if(style) style.remove();
                 document.querySelectorAll('[data-toto-pip-video]').forEach(function(e){
@@ -566,6 +572,14 @@ class BrowserWebViewRegistry(
     fun exitVideoFullscreen(tabId: String) {
         entries[tabId]?.webView?.evaluateJavascript(
             "(function(){try{var d=document;if(d.fullscreenElement&&d.exitFullscreen){var p=d.exitFullscreen();if(p&&p.catch)p.catch(function(){});}else if(d.webkitFullscreenElement&&d.webkitExitFullscreen){d.webkitExitFullscreen();}}catch(_e){}})();",
+            null
+        )
+    }
+
+    /** PiP寸法偽装の明示切替。全画面custom view経由のPiPなど、prepareを通らない経路から使う。冪等。 */
+    fun setPipViewportSpoof(tabId: String, active: Boolean) {
+        entries[tabId]?.webView?.evaluateJavascript(
+            "(function(){try{if(window.__totoSetPipViewportSpoof)window.__totoSetPipViewportSpoof($active);}catch(_e){}})();",
             null
         )
     }
@@ -852,7 +866,7 @@ class BrowserWebViewRegistry(
         webChromeClient = SecureChromeClient(tabId)
         // 広告ブロックのトグルは広告層だけを止める。メディア通知・自動再開・速度維持は動画機能側として常時有効。
         // document-start scriptはWebView生成時に登録されるため、切替は新規タブから反映される。
-        AdBlockInjector.inject(
+        adDocumentStartSupported = AdBlockInjector.inject(
             this,
             if (settings.adBlockingEnabled) AdBlockInjector.Layers() else AdBlockInjector.Layers.ALL_OFF
         )
@@ -965,6 +979,11 @@ class BrowserWebViewRegistry(
             controller.setServiceWorkerClient(object : ServiceWorkerClientCompat() {
                 override fun shouldInterceptRequest(request: WebResourceRequest): WebResourceResponse? {
                     val url = request.url.toString()
+                    // Service Worker経由の取得はページ側fetch/XHRフックを迂回するため、
+                    // 広告配信ドメインへの通信はここでも止める（広告トグルONのタブがある場合）。
+                    if (entries.values.any { it.adBlockingEnabled } && UrlPolicy.isAdNetworkUrl(url)) {
+                        return blockedAdResponse()
+                    }
                     return if (UrlPolicy.isYoutubeServiceWorkerUrl(url)) {
                         WebResourceResponse("text/javascript", "utf-8", "".byteInputStream())
                     } else {
@@ -1009,6 +1028,13 @@ class BrowserWebViewRegistry(
             val entry = entries[tabId] ?: return null
 
             if (request.isForMainFrame) entry.rearmPageLifecycle(request.url.toString())
+            // 広告配信ドメインへのサブリソース通信を止める。ページ側フックを
+            // 迂回する広告iframe/スクリプト/画像の経路。メインフレーム遷移は止めない。
+            if (!request.isForMainFrame && entry.adBlockingEnabled &&
+                UrlPolicy.isAdNetworkUrl(request.url.toString())
+            ) {
+                return blockedAdResponse()
+            }
             return super.shouldInterceptRequest(view, request)
         }
 
@@ -1053,6 +1079,16 @@ class BrowserWebViewRegistry(
                 // commit可視化まで待つとbodyの初期白背景が一瞬現れることがあるため、開始時にも適用する。
             }
             installVideoDimensionsReporter(view)
+            if (!adDocumentStartSupported) {
+                // document-start未対応端末向け。初回応答には間に合わないが、
+                // SPA遷移以降のplayer応答と自動再開・寸法偽装は効かせる。
+                val layers = if (entry?.adBlockingEnabled == true) {
+                    AdBlockInjector.Layers()
+                } else {
+                    AdBlockInjector.Layers.ALL_OFF
+                }
+                view.evaluateJavascript(AdBlockInjector.fallbackScript(layers), null)
+            }
             entry?.callbacks?.onPageStarted(tabId, url)
         }
 
@@ -1586,6 +1622,10 @@ class BrowserWebViewRegistry(
               if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',startVideos,{once:true}); else startVideos();
             })();
         """.trimIndent()
+        /** 広告通信の遮断応答。空の204で、ページ側の読み込み失敗ハンドラを騒がせない。 */
+        fun blockedAdResponse(): WebResourceResponse =
+            WebResourceResponse("text/plain", "utf-8", 204, "No Content", emptyMap(), "".byteInputStream())
+
         // 指定101リストのyoutube.com/m.youtube.com専用cosmetic規則だけを固定適用する。
         // #player、video、ytm-player、grid/layoutコンテナは意図的に含めない。
         val DEEP_DARK_CSS = "html{background:#000!important;color-scheme:dark!important}" +

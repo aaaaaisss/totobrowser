@@ -128,6 +128,31 @@ object UrlPolicy {
         return false
     }
 
+    /**
+     * 広告配信ネットワークのURLか。ページ側fetch/XHRフックを迂回する経路
+     * （Service Worker経由・広告iframe・画像/スクリプト読み込み）を
+     * ネイティブ側shouldInterceptRequestで止めるための判定。
+     * 対象は広告配信専用ドメインと、YouTube/Google配下の/pagead/経路だけに絞る。
+     * 動画本体（googlevideo.com）やplayer API（youtubei）は対象にしない。
+     * ドメイン一覧は公開されている広告配信ドメインの自前列挙で、
+     * フィルターリストの規則そのものは取り込んでいない。
+     */
+    fun isAdNetworkUrl(url: String?): Boolean {
+        val host = hostOf(url) ?: return false
+        if (AD_NETWORK_DOMAINS.any { hostMatches(host, it) }) return true
+        val path = pathOf(url) ?: return false
+        return (hostMatches(host, "youtube.com") || hostMatches(host, "google.com")) &&
+            (path.startsWith("/pagead/") || path.startsWith("/pcs/activeview"))
+    }
+
+    private val AD_NETWORK_DOMAINS = listOf(
+        "doubleclick.net",
+        "googlesyndication.com",
+        "googleadservices.com",
+        "googletagservices.com",
+        "google-analytics.com",
+    )
+
     private fun pathOf(url: String?): String? =
         runCatching { URI(url ?: return null).path }.getOrNull()
 

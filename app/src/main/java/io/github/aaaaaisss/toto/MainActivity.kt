@@ -129,7 +129,11 @@ class MainActivity : ComponentActivity() {
         }
         // 通常ページのWebViewはComposeのAndroidViewから完全に分離し、このnative hostへ
         // 接続する。Composeの再構成・タブ切替で親ViewをremoveView()しない。
-        normalWebContentHost = FrameLayout(this).apply {
+        normalWebContentHost = MediaAwareFrameLayout(this) {
+            // 再生中・PiP中はwindowの非表示信号をWebViewへ渡さない。
+            // Chromiumが隠れたwindowを見て動画を止める経路を断つ。
+            webMediaPlaying || isInPictureInPictureMode || pictureInPictureTransitionRequested
+        }.apply {
             setBackgroundColor(Color.BLACK)
             visibility = View.GONE
             clipChildren = true
@@ -361,7 +365,9 @@ class MainActivity : ComponentActivity() {
         if (fullscreenVideoView === view && fullscreenContainer != null) return
         if (fullscreenContainer != null) hideFullscreenCustomView(fullscreenVideoView)
 
-        val container = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        val container = MediaAwareFrameLayout(this) {
+            webMediaPlaying || isInPictureInPictureMode || pictureInPictureTransitionRequested
+        }.apply { setBackgroundColor(Color.BLACK) }
         (view.parent as? ViewGroup)?.removeView(view)
         container.addView(view, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -881,6 +887,7 @@ class MainActivity : ComponentActivity() {
         // PiP windowには動画だけを残す。操作ボタンやCompose下部バーはPiP中に合成しない。
         if (isInPictureInPictureMode) videoControlsContainer?.visibility = View.GONE
         if (isInPictureInPictureMode) {
+            videoControlsTabId?.let { tabId -> videoControlsRegistry?.setPipViewportSpoof(tabId, true) }
             if (::composeOverlayView.isInitialized) composeOverlayView.visibility = View.GONE
             if (fullscreenContainer == null) {
                 expandWebContentForPip()
@@ -892,7 +899,10 @@ class MainActivity : ComponentActivity() {
                 }
             }
         } else {
-            videoControlsTabId?.let { tabId -> videoControlsRegistry?.restoreInlinePipContent(tabId) }
+            videoControlsTabId?.let { tabId ->
+                videoControlsRegistry?.setPipViewportSpoof(tabId, false)
+                videoControlsRegistry?.restoreInlinePipContent(tabId)
+            }
             if (pipPhase == PipPhase.AUTO_FULLSCREEN) {
                 // PiPのために自動で全画面にした場合は、戻ったら元の通常表示へ戻す。
                 pipPhase = PipPhase.IDLE
@@ -1151,5 +1161,20 @@ class MainActivity : ComponentActivity() {
         const val MIN_PIP_ASPECT_RATIO = 1f / 2.39f
         const val MAX_PIP_ASPECT_RATIO = 2.39f
         private val VIDEO_SPEEDS = floatArrayOf(1.0f, 1.5f, 2.0f)
+    }
+}
+
+/**
+ * 再生中・PiP中はwindowの非表示信号を子（WebView）へ渡さないホスト。
+ * Androidがwindowを隠すとChromiumがそれを見て動画を一時停止するため、
+ * 動画が開いている間だけ非表示通知を握りつぶし、表示通知は通常どおり流す。
+ */
+private class MediaAwareFrameLayout(
+    context: android.content.Context,
+    private val keepWebViewVisible: () -> Boolean,
+) : FrameLayout(context) {
+    override fun dispatchWindowVisibilityChanged(visibility: Int) {
+        if (visibility != View.VISIBLE && keepWebViewVisible()) return
+        super.dispatchWindowVisibilityChanged(visibility)
     }
 }

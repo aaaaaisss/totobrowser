@@ -146,4 +146,21 @@ class UrlPolicyTest {
         assertFalse(UrlPolicy.isYoutubeServiceWorkerUrl("https://rr1.googlevideo.com/videoplayback?x=.js"))
         assertFalse(UrlPolicy.isYoutubeServiceWorkerUrl(null))
     }
+
+    @Test
+    fun `ad network url is host and path based`() {
+        assertTrue(UrlPolicy.isAdNetworkUrl("https://googleads.g.doubleclick.net/pagead/id"))
+        assertTrue(UrlPolicy.isAdNetworkUrl("https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js"))
+        assertTrue(UrlPolicy.isAdNetworkUrl("https://www.googleadservices.com/pagead/conversion/"))
+        assertTrue(UrlPolicy.isAdNetworkUrl("https://www.youtube.com/pagead/interaction/"))
+        assertTrue(UrlPolicy.isAdNetworkUrl("https://www.google.com/pagead/aclk?x=1"))
+        // 動画本体・player API・通常ページは止めない。
+        assertFalse(UrlPolicy.isAdNetworkUrl("https://rr1.googlevideo.com/videoplayback?x=1"))
+        assertFalse(UrlPolicy.isAdNetworkUrl("https://www.youtube.com/youtubei/v1/player?prettyPrint=false"))
+        assertFalse(UrlPolicy.isAdNetworkUrl("https://www.youtube.com/watch?v=x"))
+        assertFalse(UrlPolicy.isAdNetworkUrl("https://notdoubleclick.net/pagead/"))
+        assertFalse(UrlPolicy.isAdNetworkUrl("https://example.com/pagead/banner"))
+        assertFalse(UrlPolicy.isAdNetworkUrl("https://example.com/?u=doubleclick.net"))
+        assertFalse(UrlPolicy.isAdNetworkUrl(null))
+    }
 }

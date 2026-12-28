@@ -35,6 +35,14 @@ android {
     }
 
     buildTypes {
+        getByName("debug") {
+            // 固定鍵が渡されている場合はdebugも同じ鍵で署名する。
+            // debuggableなまま上書き更新でき、debug/release間でも署名が一致する。
+            // 未設定時は従来の自動生成debug鍵のまま（CIを壊さない）。
+            if (!System.getenv("KEYSTORE_FILE").isNullOrBlank()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
         getByName("release") {
             isMinifyEnabled = true
             isShrinkResources = true
