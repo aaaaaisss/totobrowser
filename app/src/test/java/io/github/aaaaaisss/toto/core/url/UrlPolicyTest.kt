@@ -171,4 +171,19 @@ class UrlPolicyTest {
         assertEquals("activeview", UrlPolicy.adNetworkCategory("https://www.youtube.com/pcs/activeview?x=1"))
         assertEquals(null, UrlPolicy.adNetworkCategory("https://www.youtube.com/watch?v=x"))
     }
+
+    @Test
+    fun `chrome like user agent strips webview tokens only`() {
+        val webViewUa = "Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/AP1A; wv) " +
+            "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/120.0.6099.43 Mobile Safari/537.36"
+        assertEquals(
+            "Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/AP1A) " +
+                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.6099.43 Mobile Safari/537.36",
+            UrlPolicy.chromeLikeUserAgent(webViewUa)
+        )
+        // 通常Chrome UAはそのまま。
+        val chromeUa = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 " +
+            "(KHTML, like Gecko) Chrome/120.0.6099.43 Mobile Safari/537.36"
+        assertEquals(chromeUa, UrlPolicy.chromeLikeUserAgent(chromeUa))
+    }
 }

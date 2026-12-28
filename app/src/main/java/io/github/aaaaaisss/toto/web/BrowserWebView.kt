@@ -511,7 +511,7 @@ class BrowserWebViewRegistry(
                   'html,body{margin:0!important;padding:0!important;overflow:hidden!important;background:#000!important;}' +
                   '*{visibility:hidden!important;}' +
                   '[data-toto-pip-ancestor]{visibility:visible!important;background:transparent!important;border-color:transparent!important;box-shadow:none!important;overflow:visible!important;transform:none!important;filter:none!important;contain:none!important;will-change:auto!important;perspective:none!important;}' +
-                  '[data-toto-pip-video]{visibility:visible!important;position:fixed!important;left:0!important;top:0!important;right:auto!important;bottom:auto!important;width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;margin:0!important;padding:0!important;object-fit:contain!important;background:#000!important;object-position:center!important;z-index:2147483647!important;transform:none!important;}';
+                  '[data-toto-pip-video]{visibility:visible!important;position:fixed!important;left:0!important;top:0!important;right:auto!important;bottom:auto!important;width:100vw!important;height:100vh!important;min-width:0!important;min-height:0!important;max-width:none!important;max-height:none!important;margin:0!important;padding:0!important;object-fit:contain!important;background:#000!important;object-position:center!important;z-index:2147483647!important;transform:none!important;}';
                 (document.head||document.documentElement).appendChild(style);
 
                 var node=active;
@@ -788,8 +788,9 @@ class BrowserWebViewRegistry(
             javaScriptEnabled = true
             domStorageEnabled = true
             // WebView専用UA分岐を避け、通常のモバイルChrome相当のページを要求する。
-            // Version/端末情報は残し、WebView識別子だけを取り除く。
-            userAgentString = userAgentString.replace("; wv", "")
+            // "; wv" と "Version/x.y" はWebViewだけが付ける痕跡で、通常Chromeの
+            // UAには無い。残すとUAだけでWebViewと分かり、ロボット確認の材料になる。
+            userAgentString = UrlPolicy.chromeLikeUserAgent(userAgentString)
             // Fulgurisの標準モバイル表示に合わせ、viewportの拡大縮小を強制しない。
             // WebViewはコンテンツ領域の直接の子なので、アプリ側のhostサイズ補正は不要。
             useWideViewPort = false

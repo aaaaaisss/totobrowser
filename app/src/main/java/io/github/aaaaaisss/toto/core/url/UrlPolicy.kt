@@ -10,6 +10,15 @@ import java.util.Locale
 object UrlPolicy {
 
     private val SCHEME = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://.*")
+    private val WEBVIEW_VERSION_TOKEN = Regex(" Version/[0-9]+(\\.[0-9]+)*")
+
+    /**
+     * WebView既定UAからWebView痕跡（"; wv" と "Version/x.y"）だけを取り除き、
+     * 通常のモバイルChrome UAに寄せる。端末名・Chrome版数は実物のまま残す
+     * （偽るとClient Hints等と矛盾し、かえって不審信号になる）。
+     */
+    fun chromeLikeUserAgent(userAgent: String): String =
+        userAgent.replace("; wv", "").replace(WEBVIEW_VERSION_TOKEN, "")
 
     /** 入力を遷移先URLへ変換する。URLらしくなければ検索URLにする。 */
     fun resolveInput(input: String, searchTemplate: String = "https://www.google.com/search?q=%s"): String {

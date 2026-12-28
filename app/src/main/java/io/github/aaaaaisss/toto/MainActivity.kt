@@ -943,11 +943,18 @@ class MainActivity : ComponentActivity() {
         if (isInPictureInPictureMode) {
             videoControlsTabId?.let { tabId -> videoControlsRegistry?.setPipViewportSpoof(tabId, true) }
             if (::composeOverlayView.isInitialized) composeOverlayView.visibility = View.GONE
+            // 全画面custom view経由でも隔離CSSを当てる。寸法偽装（412x232等）を
+            // 見たプレーヤーがvideo要素をそのpx寸法で組み立てるため、実PiP窓
+            // （CSS pxではもっと小さい）に対して要素がはみ出し、映像が
+            // ズームしたように切り取られる。100vw/100vh+object-fit:containで
+            // 実窓へ収める（ショートのinline経路と同じ形）。
+            // Android 12+の自動PiPでは事前準備のJSが間に合わない場合の保険も兼ねる。
+            videoControlsTabId?.let { tabId ->
+                videoControlsRegistry?.prepareInlinePipContent(tabId) { }
+            }
             if (fullscreenContainer == null) {
                 expandWebContentForPip()
-                // Android 12+の自動PiPでは事前準備のJSが間に合わないことがあるため、ここでも動画だけにする。
                 videoControlsTabId?.let { tabId ->
-                    videoControlsRegistry?.prepareInlinePipContent(tabId) { }
                     // ホームへ戻って通常表示のままPiPに入った場合も、PiP内でページ全画面へ切り替えて滑らかにする。
                     videoControlsRegistry?.requestVideoFullscreenByTap(tabId) { armed -> if (armed) pipPhase = PipPhase.AUTO_FULLSCREEN }
                 }
@@ -1029,6 +1036,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        // Cookieをディスクへ反映する。プロセスが落とされてもログイン状態や
+        // YouTube側の「見覚えのある端末」判定が消えず、ロボット確認を減らす。
+        runCatching { android.webkit.CookieManager.getInstance().flush() }
         // PiP中に停止した場合は、終了通知が後から来ても閉鎖として扱えるよう記録する。
         if (isInPictureInPictureMode || pictureInPictureActive) pipStoppedWhileInPip = true
         // PiPを閉じて停止した場合は再生を明示的に止める。visibility偽装と
