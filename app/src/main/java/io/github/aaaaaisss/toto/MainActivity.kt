@@ -77,6 +77,24 @@ class MainActivity : ComponentActivity() {
     private var videoControlsAllowedHosts: List<String> = emptyList()
     private var pictureInPictureActive by mutableStateOf(false)
     @Volatile private var pictureInPictureTransitionRequested = false
+
+    /**
+     * PiP中またはPiP遷移中か。寸法偽装の強制解除をページ遷移等で行う際に、
+     * PiP内遷移（ショート自動送りのSPA遷移等）で誤って解除しないための判定。
+     */
+    internal val pipActiveOrTransitioning: Boolean
+        get() = isInPictureInPictureMode || pictureInPictureActive || pictureInPictureTransitionRequested
+
+    /**
+     * PiP外では寸法偽装が絶対に効いていない状態へ戻す。PiP中・遷移中は何もしない。
+     * onResume・geometry復旧・PiP開始失敗など、解除通知を取りこぼし得る経路から呼ぶ。
+     * 偽装幅がデスクトップ級のまま残るとYouTubeがデスクトップ版表示や
+     * ロボット確認を返すため、解除は冪等に何度呼んでもよい形にする。
+     */
+    private fun forceReleasePipViewportSpoof() {
+        if (isInPictureInPictureMode || pictureInPictureTransitionRequested) return
+        videoControlsTabId?.let { tabId -> videoControlsRegistry?.setPipViewportSpoof(tabId, false) }
+    }
     /**
      * PiPを抜けた直後で、まだonResumeが来ていない状態。
      * アプリへ復帰すればonResumeで消える。消えずにonStopへ進んだら
@@ -545,6 +563,8 @@ class MainActivity : ComponentActivity() {
      */
     private fun restoreGeometryAfterReturn(source: String) {
         if (isDestroyed || isInPictureInPictureMode) return
+        // host展開が残っていなくても、寸法偽装だけ残る経路があるため毎回解除する。
+        forceReleasePipViewportSpoof()
         val stalePipExpansion = pipSavedHostParams != null
         if (stalePipExpansion) {
             videoControlsTabId?.let { tabId -> videoControlsRegistry?.restoreInlinePipContent(tabId) }
@@ -724,6 +744,7 @@ class MainActivity : ComponentActivity() {
             pictureInPictureTransitionRequested = false
             val direct = runCatching { enterPictureInPictureMode(buildPictureInPictureParams(videoView)) }
             if (!direct.getOrDefault(false)) {
+                forceReleasePipViewportSpoof()
                 CrashDiagnostics.record(
                     "pip_enter_failed",
                     "browser_task=${browserStartFailure.javaClass.simpleName}: ${browserStartFailure.message.orEmpty()}" +
@@ -768,14 +789,20 @@ class MainActivity : ComponentActivity() {
             if (!armed && pipPhase == PipPhase.AWAITING_FULLSCREEN) {
                 // ショートなど全画面を経由しないページは、すぐ通常表示のPiPへ。
                 pipPhase = PipPhase.IDLE
-                if (!enterInlinePictureInPicture("video_control_button_direct")) refreshVideoControlsVisibility()
+                if (!enterInlinePictureInPicture("video_control_button_direct")) {
+                    forceReleasePipViewportSpoof()
+                    refreshVideoControlsVisibility()
+                }
             }
         }
         // 全画面にならないページでは従来の通常表示PiPへ切り替える。
         window.decorView.postDelayed({
             if (pipPhase == PipPhase.AWAITING_FULLSCREEN) {
                 pipPhase = PipPhase.IDLE
-                if (!enterInlinePictureInPicture("video_control_button_fallback")) refreshVideoControlsVisibility()
+                if (!enterInlinePictureInPicture("video_control_button_fallback")) {
+                    forceReleasePipViewportSpoof()
+                    refreshVideoControlsVisibility()
+                }
             }
         }, 900L)
         return true
@@ -785,6 +812,7 @@ class MainActivity : ComponentActivity() {
         val result = runCatching { enterPictureInPictureMode(buildPictureInPictureParams(videoView)) }
         if (!result.getOrDefault(false)) {
             pictureInPictureTransitionRequested = false
+            forceReleasePipViewportSpoof()
             val failure = result.exceptionOrNull()
             CrashDiagnostics.record(
                 "pip_enter_failed",
@@ -835,8 +863,12 @@ class MainActivity : ComponentActivity() {
         if (registry != null && !tabId.isNullOrBlank()) {
             registry.prepareInlinePipContent(tabId) { prepared ->
                 runOnUiThread {
-                    if (!pictureInPictureTransitionRequested || isInPictureInPictureMode) return@runOnUiThread
-                    if (isDestroyed) return@runOnUiThread
+                    if (isInPictureInPictureMode) return@runOnUiThread
+                    if (!pictureInPictureTransitionRequested || isDestroyed) {
+                        // prepareで有効化した寸法偽装・隔離を残したまま諦めない。
+                        registry.restoreInlinePipContent(tabId)
+                        return@runOnUiThread
+                    }
                     updatePictureInPictureParams(null)
                     val result = runCatching { enterPictureInPictureMode(buildPictureInPictureParams(null)) }
                     if (result.getOrDefault(false)) {
@@ -864,6 +896,7 @@ class MainActivity : ComponentActivity() {
             CrashDiagnostics.record("pip_enter_requested", "source=$source\nvideoIsolated=false")
         } else {
             pictureInPictureTransitionRequested = false
+            forceReleasePipViewportSpoof()
             val failure = result.exceptionOrNull()
             CrashDiagnostics.record(
                 "pip_enter_failed",
@@ -881,6 +914,8 @@ class MainActivity : ComponentActivity() {
         pipStoppedWhileInPip = false
         if (!isInPictureInPictureMode) {
             pictureInPictureTransitionRequested = false
+            // PiP外へ戻った時点で寸法偽装は必ず解除する（終了通知の取りこぼし対策）。
+            forceReleasePipViewportSpoof()
             restoreGeometryAfterReturn("onResume")
             refreshVideoControlsVisibility()
         }

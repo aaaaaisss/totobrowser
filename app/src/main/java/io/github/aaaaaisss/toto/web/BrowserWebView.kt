@@ -530,6 +530,13 @@ class BrowserWebViewRegistry(
                 if(window.__totoPinPipTarget) window.__totoPinPipTarget(active);
                 return true;
               } catch(e) {
+                // 途中で失敗したら有効化済みの寸法偽装を残さない。
+                // ただし隔離が成立済み（PiP遷移後の再prepare等）ならPiP中のはずなので解除しない。
+                try {
+                  if(!document.getElementById('__toto_browser_inline_pip_style') && window.__totoSetPipViewportSpoof) {
+                    window.__totoSetPipViewportSpoof(false);
+                  }
+                } catch(_e) {}
                 return false;
               }
             })();
@@ -629,6 +636,19 @@ class BrowserWebViewRegistry(
     fun setPipViewportSpoof(tabId: String, active: Boolean) {
         entries[tabId]?.webView?.evaluateJavascript(
             "(function(){try{if(window.__totoSetPipViewportSpoof)window.__totoSetPipViewportSpoof($active);}catch(_e){}})();",
+            null
+        )
+    }
+
+    /**
+     * ページ遷移時の寸法偽装の強制解除。PiP中・遷移中の遷移（ショート自動送りの
+     * SPA遷移等）では解除しない。PiP外の遷移で偽装が残っていると、遷移先が
+     * デスクトップ幅を見てデスクトップ版表示やロボット確認を返すため、ここで断つ。
+     */
+    private fun forceReleasePipViewportSpoofIfNotInPip(view: WebView) {
+        if ((context as? MainActivity)?.pipActiveOrTransitioning == true) return
+        view.evaluateJavascript(
+            "(function(){try{if(window.__totoSetPipViewportSpoof)window.__totoSetPipViewportSpoof(false);}catch(_e){}})();",
             null
         )
     }
@@ -1100,6 +1120,8 @@ class BrowserWebViewRegistry(
 
         override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
             super.doUpdateVisitedHistory(view, url, isReload)
+            // SPA遷移は同じ文書のままなので、PiP外なら寸法偽装をここで必ず解除する。
+            forceReleasePipViewportSpoofIfNotInPip(view)
             if (!UrlPolicy.isHttpsUrl(url)) return
             val entry = entries[tabId] ?: return
             // YouTube等のSPAはmain-frame loadを発生させずURLだけをhistory APIで更新する。
@@ -1126,6 +1148,9 @@ class BrowserWebViewRegistry(
 
         override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
             CrashDiagnostics.recordWebViewNavigation(url)
+            // 通常遷移でもPiP外なら旧文書の寸法偽装を解除しておく
+            // （新文書は偽装OFFで始まるが、遷移が戻る/失敗する経路でも残さない）。
+            forceReleasePipViewportSpoofIfNotInPip(view)
             // 新しい文書では前ページの再生状態を引き継がない（動画以外での真っ黒PiP防止）。
             (context as? MainActivity)?.onWebDocumentChanged()
             val entry = entries[tabId]

@@ -101,11 +101,16 @@ object AdBlockInjector {
 
     /**
      * PiP中の寸法偽装。モバイル版プレーヤーはウィンドウが小さいことを検知して
-     * 再生を止めるため、PiP中はページへ「実PiP窓と同じ縦横比で拡大した寸法」を見せる。
+     * 再生を止めるため、PiP中はページへ「実PiP窓と同じ縦横比で、幅は端末の
+     * 通常モバイル幅まで拡大した寸法」を見せる。
      * PiP前の画面寸法をそのまま見せると、横動画で縦長レイアウトのまま窓に入り切り取られる。
+     * 逆に幅を854pxまで拡大するとモバイルUAと矛盾し、YouTubeがデスクトップ版
+     * レイアウトを返してロボット確認まで誘発した（2026-12-28実機）。幅は必ず
+     * 通常モバイル幅（412px前後）以下に制限し、縦横比だけを窓に合わせる。
      * 隔離CSSの100vw/100vhは実viewport基準のままなので表示はPiP窓に収まる。
      * ネイティブ側 prepareInlinePipContent / restoreInlinePipContent から
      * __totoSetPipViewportSpoof(true/false) で切り替える。冪等。
+     * 解除通知を取りこぼしても、実寸法が平常時へ戻ったresizeで自己解除する。
      */
     private const val PIP_VIEWPORT_JS = """
         (function() {
@@ -136,21 +141,52 @@ object AdBlockInjector {
             function realInnerHeight() {
                 try { return innerHeightDesc.get.call(window) || 0; } catch (e) { return 0; }
             }
-            // 偽装寸法は「実PiP窓と同じ縦横比で、長辺854pxまで拡大した寸法」。
+            // 偽装寸法の幅の上限。平常寸法の短辺（縦持ち412x915なら412、
+            // 横持ち915x412でも412）が端末の通常モバイル幅に当たる。
+            // 平常寸法をまだ掴めていない（PiP中に文書が始まった等）場合は
+            // 一般的なモバイル幅412を上限にする。タブレット等で短辺が大きくても
+            // 480で頭打ちにし、デスクトップ判定の幅へは絶対に入れない。
+            function mobileWidthCap() {
+                if (!(fullWidth > 0 && fullHeight > 0) || fullWidth * fullHeight < 150000) return 412;
+                return Math.max(1, Math.min(480, Math.min(fullWidth, fullHeight)));
+            }
+            // 偽装寸法は「実PiP窓と同じ縦横比で、幅は通常モバイル幅まで拡大した寸法」。
             // 以前はPiP前の画面寸法（縦持ち412x915等）をそのまま見せていたため、
             // 横動画ではプレーヤーが縦長レイアウトで組み立て、横長のPiP窓で
-            // 上下/左右が切り取られていた。窓の縦横比に合わせればレイアウトが
-            // 窓に一致し、大きさ自体は「小さい窓で止める」判定を回避できる。
-            // 窓がまだ縮んでいない（遷移前）間は平常寸法をそのまま返す。
+            // 上下/左右が切り取られていた。窓の縦横比に合わせればレイアウトが窓に一致する。
+            // 幅を長辺854pxまで拡大した版は、モバイルUAのまま幅だけデスクトップ級になり、
+            // YouTubeがデスクトップ版表示とロボット確認を返した。幅は上限内に収める。
+            // 横窓480x270なら412x232（通常の視聴ページのプレーヤー幅そのもの）、
+            // 縦窓270x480なら412x732で、どちらも「小さい窓で止める」判定は回避できる。
+            // 窓がまだ縮んでいない（遷移前・横持ち全画面915x412等）間も上限で切り、
+            // 遷移の瞬間にデスクトップ幅を見せない。
             function spoofSize() {
+                const cap = mobileWidthCap();
                 const rw = realInnerWidth(), rh = realInnerHeight();
-                if (rw <= 0 || rh <= 0) return { width: fullWidth, height: fullHeight };
-                if (rw * rh >= 150000) return { width: rw, height: rh };
-                const scale = 854 / Math.max(rw, rh);
+                if (rw <= 0 || rh <= 0) {
+                    const ratio = (fullWidth > 0 && fullHeight > 0) ? fullHeight / fullWidth : 16 / 9;
+                    return { width: cap, height: Math.max(1, Math.round(cap * ratio)) };
+                }
                 return {
-                    width: Math.max(1, Math.round(rw * scale)),
-                    height: Math.max(1, Math.round(rh * scale))
+                    width: cap,
+                    height: Math.max(1, Math.round(cap * rh / rw))
                 };
+            }
+            // 解除漏れの自己防衛。縮んだ実寸法を一度見た後に平常寸法へ戻ったら、
+            // PiPから戻ったのに解除通知を取りこぼしたとみなして自己解除する。
+            // 遷移前（まだ縮んでいない）の平常寸法では解除しない。
+            let seenShrunk = false;
+            function realIsShrunk() {
+                const w = realInnerWidth(), h = realInnerHeight();
+                return w > 0 && h > 0 && w * h < 150000;
+            }
+            function realIsFullSize() {
+                const w = realInnerWidth(), h = realInnerHeight();
+                if (!(w > 0 && h > 0) || w * h < 150000) return false;
+                if (!(fullWidth > 0 && fullHeight > 0)) return w >= mobileWidthCap();
+                const near = (a, b) => Math.abs(a - b) <= Math.max(8, b * 0.03);
+                return (near(w, fullWidth) && near(h, fullHeight)) ||
+                    (near(w, fullHeight) && near(h, fullWidth));
             }
             function defineSpoof(obj, prop, spoofValue) {
                 if (!obj) return;
@@ -168,19 +204,22 @@ object AdBlockInjector {
                     });
                 } catch (e) {}
             }
+            // 幅系はすべて偽装寸法そのものを返す。実寸とのmaxを取ると
+            // outerWidth/screen.widthだけ上限を超え、寸法同士の矛盾が
+            // デスクトップ判定やロボット確認の材料になる。
             defineSpoof(window, 'innerWidth', () => spoofSize().width);
             defineSpoof(window, 'innerHeight', () => spoofSize().height);
-            defineSpoof(window, 'outerWidth', real => Math.max(real, spoofSize().width));
-            defineSpoof(window, 'outerHeight', real => Math.max(real, spoofSize().height));
+            defineSpoof(window, 'outerWidth', () => spoofSize().width);
+            defineSpoof(window, 'outerHeight', () => spoofSize().height);
             if (window.visualViewport) {
                 defineSpoof(window.visualViewport, 'width', () => spoofSize().width);
                 defineSpoof(window.visualViewport, 'height', () => spoofSize().height);
             }
             if (window.screen) {
-                defineSpoof(window.screen, 'width', real => Math.max(real, spoofSize().width));
-                defineSpoof(window.screen, 'height', real => Math.max(real, spoofSize().height));
-                defineSpoof(window.screen, 'availWidth', real => Math.max(real, spoofSize().width));
-                defineSpoof(window.screen, 'availHeight', real => Math.max(real, spoofSize().height));
+                defineSpoof(window.screen, 'width', () => spoofSize().width);
+                defineSpoof(window.screen, 'height', () => spoofSize().height);
+                defineSpoof(window.screen, 'availWidth', () => spoofSize().width);
+                defineSpoof(window.screen, 'availHeight', () => spoofSize().height);
             }
             if (document.documentElement) {
                 defineSpoof(document.documentElement, 'clientWidth', () => spoofSize().width);
@@ -220,6 +259,14 @@ object AdBlockInjector {
             window.addEventListener('resize', e => {
                 if (spoofActive) {
                     if (allowNextResize) { allowNextResize = false; }
+                    else if (realIsShrunk()) { seenShrunk = true; e.stopImmediatePropagation(); }
+                    else if (seenShrunk && realIsFullSize()) {
+                        // PiPから戻ったのに解除を取りこぼした。自己解除して
+                        // このresizeは実寸法のままページへ通す（PiP外で偽装を残さない）。
+                        spoofActive = false;
+                        seenShrunk = false;
+                        rememberFullSize();
+                    }
                     else e.stopImmediatePropagation();
                 } else rememberFullSize();
             }, true);
@@ -235,7 +282,9 @@ object AdBlockInjector {
             }
             window.__totoSetPipViewportSpoof = function(active) {
                 if (active) {
-                    rememberFullSize();
+                    // PiP中の再assertで窓寸法を平常寸法として覚え直さない。
+                    if (!spoofActive) rememberFullSize();
+                    if (realIsShrunk()) seenShrunk = true;
                     if (spoofActive) {
                         // prepare時点で有効化済みでも、PiP遷移完了後に再度呼ばれる。
                         // その時点で窓比が確定しているので、偽装寸法で再レイアウトさせる。
@@ -245,6 +294,7 @@ object AdBlockInjector {
                     spoofActive = true;
                     dispatchSpoofResize();
                 } else {
+                    seenShrunk = false;
                     if (!spoofActive) return;
                     spoofActive = false;
                     // 実寸法へ戻ったことをページへ知らせ、レイアウトを再確定させる。
