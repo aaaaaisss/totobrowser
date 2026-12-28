@@ -162,5 +162,13 @@ class UrlPolicyTest {
         assertFalse(UrlPolicy.isAdNetworkUrl("https://example.com/pagead/banner"))
         assertFalse(UrlPolicy.isAdNetworkUrl("https://example.com/?u=doubleclick.net"))
         assertFalse(UrlPolicy.isAdNetworkUrl(null))
+        // 計測・タグ配信は止めない（リトライ待ち・ロボット確認の副作用回避）。
+        assertFalse(UrlPolicy.isAdNetworkUrl("https://www.google-analytics.com/g/collect?v=2"))
+        assertFalse(UrlPolicy.isAdNetworkUrl("https://www.googletagservices.com/tag/js/gpt.js"))
+        // 測定用の分類名。
+        assertEquals("doubleclick.net", UrlPolicy.adNetworkCategory("https://googleads.g.doubleclick.net/pagead/id"))
+        assertEquals("pagead", UrlPolicy.adNetworkCategory("https://www.youtube.com/pagead/interaction/"))
+        assertEquals("activeview", UrlPolicy.adNetworkCategory("https://www.youtube.com/pcs/activeview?x=1"))
+        assertEquals(null, UrlPolicy.adNetworkCategory("https://www.youtube.com/watch?v=x"))
     }
 }

@@ -108,6 +108,27 @@ class BrowserWebViewRegistry(
     @Volatile private var adDocumentStartSupported: Boolean = true
 
     /**
+     * ネットワーク遮断の分類別件数（測定用）。shouldInterceptRequestは
+     * バックグラウンドスレッドから呼ばれるためConcurrentHashMapで数え、
+     * 診断ログへの書き出しは初回と50件ごとに絞る（毎回書くとファイルI/Oで遅くなる）。
+     */
+    private val adNetworkBlockedCounts = ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger>()
+    private val adNetworkBlockedTotal = java.util.concurrent.atomic.AtomicInteger(0)
+
+    private fun recordAdNetworkBlocked(category: String, via: String) {
+        adNetworkBlockedCounts.getOrPut(category) { java.util.concurrent.atomic.AtomicInteger(0) }.incrementAndGet()
+        val total = adNetworkBlockedTotal.incrementAndGet()
+        if (total == 1 || total % 50 == 0) {
+            CrashDiagnostics.record(
+                "ad_network_blocked",
+                "via=$via\ntotal=$total\n" +
+                    adNetworkBlockedCounts.entries.sortedBy { it.key }
+                        .joinToString("\n") { "${it.key}=${it.value.get()}" }
+            )
+        }
+    }
+
+    /**
      * JSブリッジのオリジン検証。ブリッジ自体は全ページに露出するため、呼び出し時に
      * 現在のトップ文書がHTTPSであることをネイティブ側で確認する。
      * サブフレームからの呼び出しはトップ文書で近似する（フレーム単位の判定は将来課題）。
@@ -576,6 +597,29 @@ class BrowserWebViewRegistry(
         )
     }
 
+    /**
+     * PiPを閉じた（アプリへ戻らず停止した）ときに再生を明示的に止める。
+     * visibility偽装・自動再開・対象固定が効いたままだと、ページは「まだ見えている」と
+     * 思い込んで音声だけバックグラウンドで流れ続ける。toto-user-intentのpauseで
+     * 自動再開とポーリングを止め、固定と寸法偽装も解除してから全videoを止める。
+     * PiPからアプリへ復帰するケースでは呼ばない（再生継続が正しい）。
+     */
+    fun pauseMediaAfterPipClose(tabId: String) {
+        entries[tabId]?.webView?.evaluateJavascript(
+            """
+            (function(){
+              try { document.dispatchEvent(new CustomEvent('toto-user-intent', {detail: 'pause'})); } catch (_) {}
+              try { if (window.__totoUnpinPipTarget) window.__totoUnpinPipTarget(); } catch (_) {}
+              try { if (window.__totoSetPipViewportSpoof) window.__totoSetPipViewportSpoof(false); } catch (_) {}
+              document.querySelectorAll('video').forEach(function(v){
+                try { if (!v.paused) v.pause(); } catch (_) {}
+              });
+            })();
+            """.trimIndent(),
+            null
+        )
+    }
+
     /** PiP寸法偽装の明示切替。全画面custom view経由のPiPなど、prepareを通らない経路から使う。冪等。 */
     fun setPipViewportSpoof(tabId: String, active: Boolean) {
         entries[tabId]?.webView?.evaluateJavascript(
@@ -981,7 +1025,11 @@ class BrowserWebViewRegistry(
                     val url = request.url.toString()
                     // Service Worker経由の取得はページ側fetch/XHRフックを迂回するため、
                     // 広告配信ドメインへの通信はここでも止める（広告トグルONのタブがある場合）。
-                    if (entries.values.any { it.adBlockingEnabled } && UrlPolicy.isAdNetworkUrl(url)) {
+                    // SW経由はタブを特定できないため、分類が付くURLだけに絞る
+                    // （計測・タグ配信はUrlPolicy側で対象外になっている）。
+                    val swCategory = UrlPolicy.adNetworkCategory(url)
+                    if (swCategory != null && entries.values.any { it.adBlockingEnabled }) {
+                        recordAdNetworkBlocked(swCategory, "service_worker")
                         return blockedAdResponse()
                     }
                     return if (UrlPolicy.isYoutubeServiceWorkerUrl(url)) {
@@ -1030,10 +1078,16 @@ class BrowserWebViewRegistry(
             if (request.isForMainFrame) entry.rearmPageLifecycle(request.url.toString())
             // 広告配信ドメインへのサブリソース通信を止める。ページ側フックを
             // 迂回する広告iframe/スクリプト/画像の経路。メインフレーム遷移は止めない。
+            // 対象はYouTube文書内のサブリソースだけに絞る。全ページで止めると
+            // Google検索等でも計測・広告スクリプトが欠けて、読み込み待ちや
+            // ロボット確認を誘発する疑いがあるため（広告が出ない状態はYouTube側で保つ）。
             if (!request.isForMainFrame && entry.adBlockingEnabled &&
-                UrlPolicy.isAdNetworkUrl(request.url.toString())
+                UrlPolicy.isYoutubeUrl(entry.activeDocumentUrl, includeNoCookie = true)
             ) {
-                return blockedAdResponse()
+                UrlPolicy.adNetworkCategory(request.url.toString())?.let { category ->
+                    recordAdNetworkBlocked(category, "webview")
+                    return blockedAdResponse()
+                }
             }
             return super.shouldInterceptRequest(view, request)
         }

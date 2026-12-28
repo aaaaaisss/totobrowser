@@ -137,20 +137,31 @@ object UrlPolicy {
      * ドメイン一覧は公開されている広告配信ドメインの自前列挙で、
      * フィルターリストの規則そのものは取り込んでいない。
      */
-    fun isAdNetworkUrl(url: String?): Boolean {
-        val host = hostOf(url) ?: return false
-        if (AD_NETWORK_DOMAINS.any { hostMatches(host, it) }) return true
-        val path = pathOf(url) ?: return false
-        return (hostMatches(host, "youtube.com") || hostMatches(host, "google.com")) &&
-            (path.startsWith("/pagead/") || path.startsWith("/pcs/activeview"))
+    fun isAdNetworkUrl(url: String?): Boolean = adNetworkCategory(url) != null
+
+    /**
+     * 遮断対象なら測定用の分類名、対象外ならnull。
+     * google-analytics / googletagservices は計測・タグ配信で、止めると
+     * ページ側がリトライやタイムアウト待ちに入って読み込みが長引いたり、
+     * Google検索でロボット確認を誘発したりする疑いがあるため対象から外した。
+     * 広告そのものの配信ドメインと pagead 経路だけに絞る。
+     */
+    fun adNetworkCategory(url: String?): String? {
+        val host = hostOf(url) ?: return null
+        AD_NETWORK_DOMAINS.firstOrNull { hostMatches(host, it) }?.let { return it }
+        val path = pathOf(url) ?: return null
+        if (!(hostMatches(host, "youtube.com") || hostMatches(host, "google.com"))) return null
+        return when {
+            path.startsWith("/pagead/") -> "pagead"
+            path.startsWith("/pcs/activeview") -> "activeview"
+            else -> null
+        }
     }
 
     private val AD_NETWORK_DOMAINS = listOf(
         "doubleclick.net",
         "googlesyndication.com",
         "googleadservices.com",
-        "googletagservices.com",
-        "google-analytics.com",
     )
 
     private fun pathOf(url: String?): String? =

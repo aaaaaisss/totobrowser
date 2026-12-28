@@ -77,6 +77,12 @@ class MainActivity : ComponentActivity() {
     private var videoControlsAllowedHosts: List<String> = emptyList()
     private var pictureInPictureActive by mutableStateOf(false)
     @Volatile private var pictureInPictureTransitionRequested = false
+    /**
+     * PiPを抜けた直後で、まだonResumeが来ていない状態。
+     * アプリへ復帰すればonResumeで消える。消えずにonStopへ進んだら
+     * 「PiPを閉じた」とみなして再生を止める（音声だけ残るのを防ぐ）。
+     */
+    @Volatile private var pipExitAwaitingResume = false
     private var pipSavedHostParams: FrameLayout.LayoutParams? = null
     /**
      * PiP遷移の明示的な局面。真偽値の組合せで持たない。
@@ -864,6 +870,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        // PiPからアプリへ戻った。再生継続が正しいので閉鎖扱いにしない。
+        pipExitAwaitingResume = false
         if (!isInPictureInPictureMode) {
             pictureInPictureTransitionRequested = false
             restoreGeometryAfterReturn("onResume")
@@ -882,6 +890,9 @@ class MainActivity : ComponentActivity() {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         pictureInPictureActive = isInPictureInPictureMode
         pictureInPictureTransitionRequested = false
+        // 抜けた直後は「復帰か閉鎖か」未確定。onResumeが来れば復帰、
+        // 来ずにonStopへ進めば閉鎖としてonStop側で再生を止める。
+        pipExitAwaitingResume = !isInPictureInPictureMode
         // ブラウザtaskはPiP開始前のユーザー操作中に起動済みであるため、
         // Android 16のPiP後バックグラウンド起動制限に依存しない。
         // PiP windowには動画だけを残す。操作ボタンやCompose下部バーはPiP中に合成しない。
@@ -956,12 +967,35 @@ class MainActivity : ComponentActivity() {
         ViewCompat.requestApplyInsets(appRoot)
     }
 
+    override fun onStop() {
+        super.onStop()
+        // PiPを閉じて停止した場合は再生を明示的に止める。visibility偽装と
+        // 自動再開が効いたままだと音声だけバックグラウンドで流れ続ける。
+        // 通常のバックグラウンド移行（PiPを経ていない）では止めない。
+        if (pipExitAwaitingResume && !isInPictureInPictureMode) {
+            pipExitAwaitingResume = false
+            pauseMediaAfterPipClose()
+        }
+    }
+
+    private fun pauseMediaAfterPipClose() {
+        videoControlsTabId?.let { tabId -> videoControlsRegistry?.pauseMediaAfterPipClose(tabId) }
+        // onWebMediaPauseは停止中（RESUMED以外）のpause通知を捨てるため、
+        // ここでは再生状態を直接落としてMediaAwareの可視保持も解く。
+        webMediaPlaying = false
+        setWebMediaSessionState(PlaybackStateCompat.STATE_PAUSED)
+        CrashDiagnostics.record("pip_closed_media_paused", "tab=${videoControlsTabId.orEmpty()}")
+    }
+
     override fun onDestroy() {
         if (::appRoot.isInitialized) appRoot.removeCallbacks(webContentRefresh)
         mediaSession?.isActive = false
         mediaSession?.release()
         mediaSession = null
         fullscreenVideoView?.removeOnLayoutChangeListener(pipHintLayoutListener)
+        // PiP中・PiP終了直後に破棄される場合も音声を残さない。
+        if (pictureInPictureActive || pipExitAwaitingResume) pauseMediaAfterPipClose()
+        pipExitAwaitingResume = false
         videoControlsTabId?.let { tabId -> videoControlsRegistry?.restoreInlinePipContent(tabId) }
         fullscreenVideoView = null
         fullscreenContainer = null

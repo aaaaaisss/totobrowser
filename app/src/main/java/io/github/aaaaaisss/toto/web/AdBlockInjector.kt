@@ -62,7 +62,7 @@ object AdBlockInjector {
     private const val STATS_JS = """
         window.__totoAdStats = window.__totoAdStats || {
             pruneKeyHits: {}, pruneResponses: {}, adunitRewrites: 0,
-            adDetected: 0, skipClicks: 0, seekAssists: 0, firstAdDetectedMs: 0
+            adDetected: 0, skipClicks: 0, seekAssists: 0, firstAdDetectedMs: 0, fetchCleanResponses: 0
         };
         function totoStatPrune(source) {
             try {
@@ -280,17 +280,27 @@ object AdBlockInjector {
         // トップレベルだけ見ると素通りするため、浅い深さまで広告キーの有無を探す。
         function totoHasAdKeys(obj, depth) {
             if (!obj || typeof obj !== 'object' || depth > 4) return false;
+            // 配列の中まで辿らない。広告キーはplayer応答のオブジェクト階層にあり、
+            // 巨大なrenderer配列を全走査すると読み込みが目に見えて遅くなる。
+            if (Array.isArray(obj)) return false;
             for (const key in obj) {
                 if (AD_KEYS.has(key)) return true;
                 if (totoHasAdKeys(obj[key], depth + 1)) return true;
             }
             return false;
         }
+        // 文字列の時点で広告キー名を含まなければ、parse結果を一切走査しない。
+        // indexOfはネイティブ実装で速く、通常のJSON.parseをほぼ素通しにできる。
+        function totoTextMayHaveAds(text) {
+            return typeof text === 'string' &&
+                (text.indexOf('adPlacements') >= 0 || text.indexOf('playerAds') >= 0 ||
+                 text.indexOf('adSlots') >= 0 || text.indexOf('playabilityStatus') >= 0);
+        }
         const totoOrigJsonParse = JSON.parse;
         JSON.parse = function(text, reviver) {
             const result = totoOrigJsonParse.call(this, text, reviver);
             try {
-                if (result && typeof result === 'object' &&
+                if (result && typeof result === 'object' && totoTextMayHaveAds(text) &&
                     (totoHasAdKeys(result, 0) ||
                      (result.playabilityStatus && result.videoDetails))) {
                     totoStatPrune('json-parse');
@@ -320,6 +330,9 @@ object AdBlockInjector {
         // setterをすり抜けた初期データへの保険。読み込み直後の短時間だけ、
         // 初期応答オブジェクトをin-placeでpruneし直す（同じオブジェクトは一度だけ）。
         const totoEarlyPruned = new WeakSet();
+        // 同じ文字列を毎tick走査しない。raw_player_responseは数百KBあり、
+        // 50ms間隔のindexOfが読み込み中のメインスレッドを圧迫していた。
+        const totoEarlySeenRaw = {};
         let totoEarlyTicks = 0;
         const totoEarlyTimer = setInterval(() => {
             totoEarlyTicks++;
@@ -335,17 +348,20 @@ object AdBlockInjector {
                 if (args) {
                     ['raw_player_response', 'player_response'].forEach(key => {
                         const raw = args[key];
-                        if (typeof raw === 'string' && (raw.indexOf('adPlacements') >= 0 || raw.indexOf('playerAds') >= 0)) {
+                        if (typeof raw !== 'string' || totoEarlySeenRaw[key] === raw) return;
+                        totoEarlySeenRaw[key] = raw;
+                        if (raw.indexOf('adPlacements') >= 0 || raw.indexOf('playerAds') >= 0) {
                             const parsed = totoOrigJsonParse(raw);
                             pruneAds(parsed);
                             args[key] = JSON.stringify(parsed);
+                            totoEarlySeenRaw[key] = args[key];
                             totoStatPrune('early-poll:ytplayer-args');
                         }
                     });
                 }
             } catch (e) {}
-            if (totoEarlyTicks >= 200) clearInterval(totoEarlyTimer);
-        }, 50);
+            if (totoEarlyTicks >= 100) clearInterval(totoEarlyTimer);
+        }, 100);
     """
 
     private const val FETCH_HOOK_JS = """
@@ -377,8 +393,14 @@ object AdBlockInjector {
             const res = await origFetch.apply(this, args);
             if (TOTO_PRUNE_URL.test(reqUrl)) {
                 try {
-                    const clone = res.clone();
-                    const json = await clone.json();
+                    // 広告キー名を含まない応答はparseも再構築もせず元のResponseを返す。
+                    // next応答は大きく、毎回clone+parse+stringifyすると遷移が遅れる。
+                    const text = await res.clone().text();
+                    if (!totoTextMayHaveAds(text)) {
+                        try { window.__totoAdStats.fetchCleanResponses++; } catch (e) {}
+                        return res;
+                    }
+                    const json = totoOrigJsonParse(text);
                     totoStatPrune('fetch:' + (reqUrl.match(TOTO_PRUNE_URL) || [])[1]);
                     pruneAds(json);
                     const headers = new Headers(res.headers);
@@ -409,8 +431,8 @@ object AdBlockInjector {
                         try {
                             if (xhr.responseType && xhr.responseType !== 'text' && xhr.responseType !== 'json') return;
                             const text = xhr.responseText;
-                            if (!text) return;
-                            const json = JSON.parse(text);
+                            if (!text || !totoTextMayHaveAds(text)) return;
+                            const json = totoOrigJsonParse(text);
                             totoStatPrune('xhr:' + (xhr.__totoPruneUrl.match(TOTO_PRUNE_URL) || [])[1]);
                             pruneAds(json);
                             const pruned = JSON.stringify(json);
