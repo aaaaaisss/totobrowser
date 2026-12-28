@@ -317,7 +317,7 @@ object BrowserSheets {
                     supportingContent = { Text(entry.url, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     trailingContent = {
                         Row {
-                            Icon(Icons.AutoMirrored.Filled.OpenInNew, null)
+                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null)
                             IconButton(onClick = { onDelete(entry.id) }) { Icon(Icons.Default.Delete, "この履歴を削除") }
                         }
                     }
