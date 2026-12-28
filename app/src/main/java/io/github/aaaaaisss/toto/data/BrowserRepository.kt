@@ -41,6 +41,7 @@ class BrowserRepository(private val context: Context) {
         val javascript = booleanPreferencesKey("javascript")
         val videoControlHosts = stringPreferencesKey("video_control_hosts")
         val videoPlaybackRate = floatPreferencesKey("video_playback_rate")
+        val shortsAutoAdvance = booleanPreferencesKey("shorts_auto_advance")
     }
 
     /** 将来版データへの保存を止めた記録は、プロセス内で一度だけ残す（診断の溢れ防止）。 */
@@ -90,7 +91,8 @@ class BrowserRepository(private val context: Context) {
                 adBlockingEnabled = preferences[Keys.adBlock] ?: true,
                 javascriptEnabled = preferences[Keys.javascript] ?: true,
                 videoControlHosts = StateCodec.decodeStringList(preferences[Keys.videoControlHosts]),
-                videoPlaybackRate = (preferences[Keys.videoPlaybackRate] ?: 1.0f).coerceIn(1.0f, 2.0f)
+                videoPlaybackRate = (preferences[Keys.videoPlaybackRate] ?: 1.0f).coerceIn(1.0f, 2.0f),
+                shortsAutoAdvance = preferences[Keys.shortsAutoAdvance] ?: true
             )
         )
     }
@@ -123,6 +125,7 @@ class BrowserRepository(private val context: Context) {
             preferences[Keys.videoControlHosts] =
                 StateCodec.encodeStringList(state.settings.videoControlHosts)
             preferences[Keys.videoPlaybackRate] = state.settings.videoPlaybackRate.coerceIn(1.0f, 2.0f)
+            preferences[Keys.shortsAutoAdvance] = state.settings.shortsAutoAdvance
             preferences[Keys.schemaVersion] = CURRENT_SCHEMA_VERSION
         }
         blockedByFutureSchema?.let { storedVersion ->

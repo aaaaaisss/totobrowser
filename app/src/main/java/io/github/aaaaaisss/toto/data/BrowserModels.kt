@@ -52,7 +52,9 @@ data class BrowserSettings(
      * 再生速度の真実はここ（設定）だけ。RegistryのyoutubePlaybackRateとJS側グローバルは
      * 適用のための写しであり、変更は必ず設定経由で行う。
      */
-    val videoPlaybackRate: Float = 1.0f
+    val videoPlaybackRate: Float = 1.0f,
+    /** PiP中のショートが終わったら次の動画へ自動で送る。 */
+    val shortsAutoAdvance: Boolean = true
 )
 
 data class BrowserUiState(

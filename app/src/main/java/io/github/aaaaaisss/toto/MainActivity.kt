@@ -83,6 +83,12 @@ class MainActivity : ComponentActivity() {
      * 「PiPを閉じた」とみなして再生を止める（音声だけ残るのを防ぐ）。
      */
     @Volatile private var pipExitAwaitingResume = false
+    /**
+     * PiP中にonStopが先に届いた状態。PiPを閉じる経路（×・スワイプ消去）では
+     * onPictureInPictureModeChanged(false)よりonStopが先に来ることがあり、
+     * その順序だと終了通知側の判定だけでは閉鎖を取りこぼして音が残る。
+     */
+    @Volatile private var pipStoppedWhileInPip = false
     private var pipSavedHostParams: FrameLayout.LayoutParams? = null
     /**
      * PiP遷移の明示的な局面。真偽値の組合せで持たない。
@@ -678,7 +684,7 @@ class MainActivity : ComponentActivity() {
             textSize = 13f
             gravity = Gravity.CENTER
             setPadding(8, 14, 8, 14)
-            minimumWidth = (44 * resources.displayMetrics.density).toInt()
+            minimumWidth = (48 * resources.displayMetrics.density).toInt()
             minimumHeight = (52 * resources.displayMetrics.density).toInt()
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
@@ -872,6 +878,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         // PiPからアプリへ戻った。再生継続が正しいので閉鎖扱いにしない。
         pipExitAwaitingResume = false
+        pipStoppedWhileInPip = false
         if (!isInPictureInPictureMode) {
             pictureInPictureTransitionRequested = false
             restoreGeometryAfterReturn("onResume")
@@ -893,6 +900,7 @@ class MainActivity : ComponentActivity() {
         // 抜けた直後は「復帰か閉鎖か」未確定。onResumeが来れば復帰、
         // 来ずにonStopへ進めば閉鎖としてonStop側で再生を止める。
         pipExitAwaitingResume = !isInPictureInPictureMode
+        if (isInPictureInPictureMode) pipStoppedWhileInPip = false
         // ブラウザtaskはPiP開始前のユーザー操作中に起動済みであるため、
         // Android 16のPiP後バックグラウンド起動制限に依存しない。
         // PiP windowには動画だけを残す。操作ボタンやCompose下部バーはPiP中に合成しない。
@@ -933,6 +941,23 @@ class MainActivity : ComponentActivity() {
             }, 600L)
             scheduleWebContentRefresh()
             refreshVideoControlsVisibility()
+            if (pipStoppedWhileInPip) {
+                // onStopが先に届いていた＝アプリへ戻らず閉じられた。ここで止める。
+                pipStoppedWhileInPip = false
+                pipExitAwaitingResume = false
+                pauseMediaAfterPipClose()
+            } else {
+                // 復帰ならonResumeがすぐ来る。来ないまま猶予を過ぎたら閉鎖として止める
+                // （onStopの順序や取りこぼしに依存しない最後の判定）。
+                window.decorView.postDelayed({
+                    if (!isDestroyed && pipExitAwaitingResume && !isInPictureInPictureMode &&
+                        !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+                    ) {
+                        pipExitAwaitingResume = false
+                        pauseMediaAfterPipClose()
+                    }
+                }, 800L)
+            }
         }
         CrashDiagnostics.record(
             if (isInPictureInPictureMode) "pip_entered" else "pip_exited",
@@ -969,11 +994,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        // PiP中に停止した場合は、終了通知が後から来ても閉鎖として扱えるよう記録する。
+        if (isInPictureInPictureMode || pictureInPictureActive) pipStoppedWhileInPip = true
         // PiPを閉じて停止した場合は再生を明示的に止める。visibility偽装と
         // 自動再開が効いたままだと音声だけバックグラウンドで流れ続ける。
         // 通常のバックグラウンド移行（PiPを経ていない）では止めない。
         if (pipExitAwaitingResume && !isInPictureInPictureMode) {
             pipExitAwaitingResume = false
+            pipStoppedWhileInPip = false
             pauseMediaAfterPipClose()
         }
     }
@@ -994,8 +1022,9 @@ class MainActivity : ComponentActivity() {
         mediaSession = null
         fullscreenVideoView?.removeOnLayoutChangeListener(pipHintLayoutListener)
         // PiP中・PiP終了直後に破棄される場合も音声を残さない。
-        if (pictureInPictureActive || pipExitAwaitingResume) pauseMediaAfterPipClose()
+        if (pictureInPictureActive || pipExitAwaitingResume || pipStoppedWhileInPip) pauseMediaAfterPipClose()
         pipExitAwaitingResume = false
+        pipStoppedWhileInPip = false
         videoControlsTabId?.let { tabId -> videoControlsRegistry?.restoreInlinePipContent(tabId) }
         fullscreenVideoView = null
         fullscreenContainer = null
@@ -1026,7 +1055,7 @@ class MainActivity : ComponentActivity() {
         textSize = 13f
         gravity = Gravity.CENTER
         setPadding(8, 14, 8, 14)
-        minimumWidth = (44 * resources.displayMetrics.density).toInt()
+        minimumWidth = (48 * resources.displayMetrics.density).toInt()
         minimumHeight = (52 * resources.displayMetrics.density).toInt()
         background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
@@ -1046,6 +1075,25 @@ class MainActivity : ComponentActivity() {
         // レイアウト変化ごとに呼ばれる高頻度経路のため、失敗を毎回記録しない
         // （PiP移行そのものの失敗は enter* 側で記録する）。
         runCatching { setPictureInPictureParams(buildPictureInPictureParams(videoView)) }
+    }
+
+    /** boundsの中央から、動画の縦横比に一致する最大の矩形を切り取る（sourceRectHint用）。 */
+    private fun centeredRectForAspect(bounds: Rect, aspectWidth: Int, aspectHeight: Int): Rect {
+        if (aspectWidth <= 0 || aspectHeight <= 0 || bounds.width() <= 0 || bounds.height() <= 0) return Rect(bounds)
+        val targetRatio = aspectWidth.toFloat() / aspectHeight.toFloat()
+        val boundsRatio = bounds.width().toFloat() / bounds.height().toFloat()
+        val width: Int
+        val height: Int
+        if (boundsRatio > targetRatio) {
+            height = bounds.height()
+            width = (height * targetRatio).toInt().coerceIn(1, bounds.width())
+        } else {
+            width = bounds.width()
+            height = (width / targetRatio).toInt().coerceIn(1, bounds.height())
+        }
+        val left = bounds.left + (bounds.width() - width) / 2
+        val top = bounds.top + (bounds.height() - height) / 2
+        return Rect(left, top, left + width, top + height)
     }
 
     private fun buildPictureInPictureParams(videoView: View?): PictureInPictureParams {
@@ -1071,7 +1119,7 @@ class MainActivity : ComponentActivity() {
                         aspectHeight
                     ))
                 }
-                builder.setSourceRectHint(videoBounds)
+                builder.setSourceRectHint(centeredRectForAspect(videoBounds, aspectWidth, aspectHeight))
             } else if (normalWebContentHost.getGlobalVisibleRect(fallbackBounds) &&
                 fallbackBounds.width() > 0 && fallbackBounds.height() > 0) {
                 builder.setSourceRectHint(fallbackBounds)
@@ -1080,10 +1128,13 @@ class MainActivity : ComponentActivity() {
         videoView?.let { view ->
             val bounds = Rect()
             if (view.getGlobalVisibleRect(bounds) && bounds.width() > 0 && bounds.height() > 0) {
-                builder.setSourceRectHint(bounds)
                 val dimensions = fullscreenVideoTabId?.let(videoDimensionsByTab::get)
                 val aspectWidth = dimensions?.width ?: bounds.width()
                 val aspectHeight = dimensions?.height ?: bounds.height()
+                // 全画面custom viewは画面全体（縦長）のことがあり、そのままhintにすると
+                // Androidが縦長矩形から横長窓へ切り取る形になって映像が欠ける。
+                // 動画の縦横比で中央を切り取った矩形をhintにする。
+                builder.setSourceRectHint(centeredRectForAspect(bounds, aspectWidth, aspectHeight))
                 val ratio = aspectWidth.toFloat() / aspectHeight.toFloat()
                 if (ratio in MIN_PIP_ASPECT_RATIO..MAX_PIP_ASPECT_RATIO) {
                     builder.setAspectRatio(Rational(aspectWidth, aspectHeight))

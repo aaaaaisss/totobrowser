@@ -20,7 +20,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -164,17 +164,22 @@ object BrowserSheets {
         LazyColumn(Modifier.padding(bottom = 24.dp)) {
             item { SheetTitle("設定") }
             item {
-                SettingSwitch("暗色化", state.settings.forceDarkPages) { enabled ->
+                SettingSwitch("暗色化", state.settings.forceDarkPages, "ページを暗く表示します") { enabled ->
                     onSettings { setting -> setting.copy(forceDarkPages = enabled) }
                 }
             }
             item {
-                SettingSwitch("広告ブロック", state.settings.adBlockingEnabled) { enabled ->
+                SettingSwitch("広告ブロック", state.settings.adBlockingEnabled, "YouTube広告と広告配信への通信を止めます。切替は新規タブから反映されます") { enabled ->
                     onSettings { setting -> setting.copy(adBlockingEnabled = enabled) }
                 }
             }
+            item {
+                SettingSwitch("ショート自動送り（PiP中）", state.settings.shortsAutoAdvance, "PiPでショートが終わったら次の動画へ送ります") { enabled ->
+                    onSettings { setting -> setting.copy(shortsAutoAdvance = enabled) }
+                }
+            }
             item { NavigationItem("暗色化の例外", Icons.Default.Security) { onOpenPage(SettingsPage.DARK_EXCLUSIONS) } }
-            item { SettingSwitch("JavaScript を有効化", state.settings.javascriptEnabled) { onSettings { setting -> setting.copy(javascriptEnabled = it) } } }
+            item { SettingSwitch("JavaScript を有効化", state.settings.javascriptEnabled, "切ると多くのサイトが正しく表示されません") { onSettings { setting -> setting.copy(javascriptEnabled = it) } } }
             item {
                 VideoControlHostSetting(
                     hosts = state.settings.videoControlHosts,
@@ -573,7 +578,7 @@ object BrowserSheets {
 
     @Composable
     private fun NavigationItem(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) {
-        ListItem(modifier = Modifier.clickable { onClick() }, headlineContent = { Text(label) }, leadingContent = { Icon(icon, null) }, trailingContent = { Icon(Icons.AutoMirrored.Filled.OpenInNew, null) })
+        ListItem(modifier = Modifier.clickable { onClick() }, headlineContent = { Text(label) }, leadingContent = { Icon(icon, null) }, trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) })
     }
 
     @Composable private fun SheetTitle(text: String) {
@@ -584,7 +589,18 @@ object BrowserSheets {
         Text(text, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp))
     }
 
-    @Composable private fun SettingSwitch(label: String, checked: Boolean, onChecked: (Boolean) -> Unit) {
-        ListItem(headlineContent = { Text(label) }, trailingContent = { Switch(checked = checked, onCheckedChange = onChecked) })
+    @Composable private fun SettingSwitch(
+        label: String,
+        checked: Boolean,
+        description: String? = null,
+        onChecked: (Boolean) -> Unit
+    ) {
+        // スイッチだけでなく行全体をタップ対象にする。
+        ListItem(
+            modifier = Modifier.clickable { onChecked(!checked) },
+            headlineContent = { Text(label) },
+            supportingContent = description?.let { { Text(it, style = MaterialTheme.typography.bodySmall) } },
+            trailingContent = { Switch(checked = checked, onCheckedChange = onChecked) }
+        )
     }
 }

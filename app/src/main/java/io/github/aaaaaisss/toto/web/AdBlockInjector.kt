@@ -101,7 +101,8 @@ object AdBlockInjector {
 
     /**
      * PiP中の寸法偽装。モバイル版プレーヤーはウィンドウが小さいことを検知して
-     * 再生を止めるため、PiP中はページへ「PiP前の画面寸法」を見せる。
+     * 再生を止めるため、PiP中はページへ「実PiP窓と同じ縦横比で拡大した寸法」を見せる。
+     * PiP前の画面寸法をそのまま見せると、横動画で縦長レイアウトのまま窓に入り切り取られる。
      * 隔離CSSの100vw/100vhは実viewport基準のままなので表示はPiP窓に収まる。
      * ネイティブ側 prepareInlinePipContent / restoreInlinePipContent から
      * __totoSetPipViewportSpoof(true/false) で切り替える。冪等。
@@ -111,13 +112,11 @@ object AdBlockInjector {
             if (window.__totoPipViewportInstalled) return;
             window.__totoPipViewportInstalled = true;
             let spoofActive = false;
-            let spoofWidth = 0, spoofHeight = 0;
             // PiP遷移完了後にprepareが走る経路（自動PiP）では、その時点で既に
-            // viewportが縮んでいる。平常時の大きな寸法を覚えておき、縮んだ状態で
-            // 有効化されたらそちらを使う。
+            // viewportが縮んでいる。平常時の大きな寸法を覚えておく。
             let fullWidth = window.innerWidth || 0, fullHeight = window.innerHeight || 0;
             function rememberFullSize() {
-                const w = window.innerWidth || 0, h = window.innerHeight || 0;
+                const w = realInnerWidth(), h = realInnerHeight();
                 if (w * h >= 150000) { fullWidth = w; fullHeight = h; }
             }
             function realDescriptor(obj, prop) {
@@ -128,6 +127,30 @@ object AdBlockInjector {
                     o = Object.getPrototypeOf(o);
                 }
                 return null;
+            }
+            const innerWidthDesc = realDescriptor(window, 'innerWidth');
+            const innerHeightDesc = realDescriptor(window, 'innerHeight');
+            function realInnerWidth() {
+                try { return innerWidthDesc.get.call(window) || 0; } catch (e) { return 0; }
+            }
+            function realInnerHeight() {
+                try { return innerHeightDesc.get.call(window) || 0; } catch (e) { return 0; }
+            }
+            // 偽装寸法は「実PiP窓と同じ縦横比で、長辺854pxまで拡大した寸法」。
+            // 以前はPiP前の画面寸法（縦持ち412x915等）をそのまま見せていたため、
+            // 横動画ではプレーヤーが縦長レイアウトで組み立て、横長のPiP窓で
+            // 上下/左右が切り取られていた。窓の縦横比に合わせればレイアウトが
+            // 窓に一致し、大きさ自体は「小さい窓で止める」判定を回避できる。
+            // 窓がまだ縮んでいない（遷移前）間は平常寸法をそのまま返す。
+            function spoofSize() {
+                const rw = realInnerWidth(), rh = realInnerHeight();
+                if (rw <= 0 || rh <= 0) return { width: fullWidth, height: fullHeight };
+                if (rw * rh >= 150000) return { width: rw, height: rh };
+                const scale = 854 / Math.max(rw, rh);
+                return {
+                    width: Math.max(1, Math.round(rw * scale)),
+                    height: Math.max(1, Math.round(rh * scale))
+                };
             }
             function defineSpoof(obj, prop, spoofValue) {
                 if (!obj) return;
@@ -145,23 +168,23 @@ object AdBlockInjector {
                     });
                 } catch (e) {}
             }
-            defineSpoof(window, 'innerWidth', () => spoofWidth);
-            defineSpoof(window, 'innerHeight', () => spoofHeight);
-            defineSpoof(window, 'outerWidth', real => Math.max(real, spoofWidth));
-            defineSpoof(window, 'outerHeight', real => Math.max(real, spoofHeight));
+            defineSpoof(window, 'innerWidth', () => spoofSize().width);
+            defineSpoof(window, 'innerHeight', () => spoofSize().height);
+            defineSpoof(window, 'outerWidth', real => Math.max(real, spoofSize().width));
+            defineSpoof(window, 'outerHeight', real => Math.max(real, spoofSize().height));
             if (window.visualViewport) {
-                defineSpoof(window.visualViewport, 'width', () => spoofWidth);
-                defineSpoof(window.visualViewport, 'height', () => spoofHeight);
+                defineSpoof(window.visualViewport, 'width', () => spoofSize().width);
+                defineSpoof(window.visualViewport, 'height', () => spoofSize().height);
             }
             if (window.screen) {
-                defineSpoof(window.screen, 'width', real => Math.max(real, spoofWidth));
-                defineSpoof(window.screen, 'height', real => Math.max(real, spoofHeight));
-                defineSpoof(window.screen, 'availWidth', real => Math.max(real, spoofWidth));
-                defineSpoof(window.screen, 'availHeight', real => Math.max(real, spoofHeight));
+                defineSpoof(window.screen, 'width', real => Math.max(real, spoofSize().width));
+                defineSpoof(window.screen, 'height', real => Math.max(real, spoofSize().height));
+                defineSpoof(window.screen, 'availWidth', real => Math.max(real, spoofSize().width));
+                defineSpoof(window.screen, 'availHeight', real => Math.max(real, spoofSize().height));
             }
             if (document.documentElement) {
-                defineSpoof(document.documentElement, 'clientWidth', () => spoofWidth);
-                defineSpoof(document.documentElement, 'clientHeight', () => spoofHeight);
+                defineSpoof(document.documentElement, 'clientWidth', () => spoofSize().width);
+                defineSpoof(document.documentElement, 'clientHeight', () => spoofSize().height);
             }
             // matchMediaの幅・高さ・向き判定も偽装寸法で評価する。
             const origMatchMedia = window.matchMedia;
@@ -171,43 +194,56 @@ object AdBlockInjector {
                     if (!spoofActive || typeof query !== 'string') return mql;
                     const q = query.toLowerCase();
                     if (!/(width|height|orientation)/.test(q)) return mql;
+                    const size = spoofSize();
                     let result = true, recognized = false;
                     const re = /\(\s*(min-|max-)?(width|height)\s*:\s*([0-9.]+)px\s*\)/g;
                     let m;
                     while ((m = re.exec(q)) !== null) {
                         recognized = true;
-                        const actual = m[2] === 'width' ? spoofWidth : spoofHeight;
+                        const actual = m[2] === 'width' ? size.width : size.height;
                         const value = parseFloat(m[3]);
                         if (m[1] === 'min-' && !(actual >= value)) result = false;
                         else if (m[1] === 'max-' && !(actual <= value)) result = false;
                         else if (!m[1] && actual !== value) result = false;
                     }
-                    if (/orientation\s*:\s*portrait/.test(q)) { recognized = true; if (!(spoofHeight >= spoofWidth)) result = false; }
-                    if (/orientation\s*:\s*landscape/.test(q)) { recognized = true; if (!(spoofWidth > spoofHeight)) result = false; }
+                    if (/orientation\s*:\s*portrait/.test(q)) { recognized = true; if (!(size.height >= size.width)) result = false; }
+                    if (/orientation\s*:\s*landscape/.test(q)) { recognized = true; if (!(size.width > size.height)) result = false; }
                     if (!recognized) return mql;
                     try { Object.defineProperty(mql, 'matches', { configurable: true, get: () => result }); } catch (e) {}
                     return mql;
                 };
             }
-            // PiP遷移のresizeをページへ渡さない（小さい寸法を見て止まる経路を断つ）。
-            // 平常時は大きな寸法の記録だけ行い、イベントは素通しする。
+            // PiP遷移のresizeは原則ページへ渡さない（小さい実寸法を見て止まる経路を断つ）。
+            // ただし窓の縦横比が変わった場合は、偽装寸法（窓比・拡大済み）で
+            // レイアウトし直させるため、こちらから1回だけresizeを流す。
+            let allowNextResize = false;
             window.addEventListener('resize', e => {
-                if (spoofActive) { e.stopImmediatePropagation(); }
-                else rememberFullSize();
+                if (spoofActive) {
+                    if (allowNextResize) { allowNextResize = false; }
+                    else e.stopImmediatePropagation();
+                } else rememberFullSize();
             }, true);
             if (window.visualViewport) {
                 window.visualViewport.addEventListener('resize', e => {
-                    if (spoofActive) e.stopImmediatePropagation();
+                    if (spoofActive && !allowNextResize) e.stopImmediatePropagation();
                 }, true);
+            }
+            function dispatchSpoofResize() {
+                allowNextResize = true;
+                try { window.dispatchEvent(new Event('resize')); } catch (e) {}
+                allowNextResize = false;
             }
             window.__totoSetPipViewportSpoof = function(active) {
                 if (active) {
-                    if (spoofActive) return;
                     rememberFullSize();
-                    const w = window.innerWidth || 0, h = window.innerHeight || 0;
-                    if (w * h >= 150000) { spoofWidth = w; spoofHeight = h; }
-                    else { spoofWidth = fullWidth || w; spoofHeight = fullHeight || h; }
-                    spoofActive = spoofWidth > 0 && spoofHeight > 0;
+                    if (spoofActive) {
+                        // prepare時点で有効化済みでも、PiP遷移完了後に再度呼ばれる。
+                        // その時点で窓比が確定しているので、偽装寸法で再レイアウトさせる。
+                        dispatchSpoofResize();
+                        return;
+                    }
+                    spoofActive = true;
+                    dispatchSpoofResize();
                 } else {
                     if (!spoofActive) return;
                     spoofActive = false;
@@ -700,6 +736,117 @@ object AdBlockInjector {
 
             video.play().catch(() => {});
         }, 2000);
+        // 6. ショート自動送り (PiP中のみ)。
+        // ショートは通常ループ再生でendedが来ないため、「終端近傍を観測した後に
+        // 先頭へ巻き戻った」ことを終了とみなす。誤爆防止のため、PiP固定中・
+        // /shorts/・終端観測が直近・クールダウン明け・明示pauseでない、を全て要求する。
+        let shortsAutoAdvanceEnabled = __TOTO_SHORTS_AUTO_ADVANCE__;
+        window.__totoSetShortsAutoAdvance = function(enabled) {
+            shortsAutoAdvanceEnabled = !!enabled;
+        };
+        let advanceTrack = { video: null, src: '', lastTime: 0, nearEndAt: 0, duration: 0 };
+        let advanceCooldownUntil = 0;
+        function isShortsPage() {
+            return location.pathname.indexOf('/shorts/') === 0;
+        }
+        function advanceToNextShort() {
+            const now = Date.now();
+            if (now < advanceCooldownUntil) return false;
+            advanceCooldownUntil = now + 4000;
+            advanceTrack.nearEndAt = 0;
+            const beforeSrc = advanceTrack.src;
+            const beforeVideo = pinnedVideo();
+            let acted = false;
+            // 1) 次のリール要素がDOMにあれば、そこへスクロールする（ページの仕組みに寄せる）。
+            try {
+                const active = document.querySelector(
+                    'ytd-reel-video-renderer[is-active], ytm-reel-video-renderer[is-active], ' +
+                    '[data-toto-pip-video]'
+                );
+                let node = active;
+                // video要素から当たった場合はリール単位の祖先まで上がる。
+                while (node && !/reel/i.test(node.tagName || '') && node.parentElement) node = node.parentElement;
+                let next = node && node.nextElementSibling;
+                while (next && next.getBoundingClientRect && next.getBoundingClientRect().height === 0) {
+                    next = next.nextElementSibling;
+                }
+                if (next && next.scrollIntoView) {
+                    next.scrollIntoView({ behavior: 'auto', block: 'start' });
+                    acted = true;
+                }
+            } catch (e) {}
+            // 2) 効いていなければ、ショートの次送りキー（ArrowDown）を送る。
+            setTimeout(() => {
+                const v = pinnedVideo() || primaryVideo();
+                const changed = v && (v !== beforeVideo || (v.currentSrc || '') !== beforeSrc);
+                if (!changed) {
+                    try {
+                        const opts = { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40, which: 40, bubbles: true, cancelable: true };
+                        document.dispatchEvent(new KeyboardEvent('keydown', opts));
+                        document.dispatchEvent(new KeyboardEvent('keyup', opts));
+                    } catch (e) {}
+                }
+                // 3) それでも変わらなければ、フィードのスクロール容器を1画面分送る。
+                setTimeout(() => {
+                    const v2 = pinnedVideo() || primaryVideo();
+                    const changed2 = v2 && (v2 !== beforeVideo || (v2.currentSrc || '') !== beforeSrc);
+                    if (!changed2 && v2) {
+                        try {
+                            let el = v2.parentElement;
+                            while (el && el !== document.body) {
+                                if (el.scrollHeight > el.clientHeight + 40 &&
+                                    /(auto|scroll)/.test(getComputedStyle(el).overflowY)) break;
+                                el = el.parentElement;
+                            }
+                            const target = (el && el !== document.body) ? el : (document.scrollingElement || document.documentElement);
+                            target.scrollBy(0, Math.max(200, target.clientHeight || window.innerHeight));
+                        } catch (e) {}
+                    }
+                    // 送った先が止まっていたら再生する（明示pause中は除く）。
+                    setTimeout(() => {
+                        const v3 = followPipReplacement() || pinnedVideo();
+                        if (v3 && v3.paused && !v3.ended && userIntent !== 'pause') {
+                            try { v3.play().catch(() => {}); } catch (e) {}
+                        }
+                    }, 700);
+                }, 700);
+            }, 700);
+            return acted;
+        }
+        document.addEventListener('ended', (e) => {
+            if (!shortsAutoAdvanceEnabled || !pipPinActive || !isShortsPage()) return;
+            if (userIntent === 'pause') return;
+            if (e.target === pinnedVideo()) advanceToNextShort();
+        }, true);
+        setInterval(() => {
+            if (!shortsAutoAdvanceEnabled || !pipPinActive || !isShortsPage()) return;
+            if (userIntent === 'pause') return;
+            const video = pinnedVideo();
+            if (!video) return;
+            const player = document.querySelector('.html5-video-player');
+            if (player && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting'))) return;
+            const duration = video.duration;
+            const now = Date.now();
+            if (!isFinite(duration) || duration < 3 || duration > 240) {
+                advanceTrack = { video: video, src: video.currentSrc || '', lastTime: video.currentTime || 0, nearEndAt: 0, duration: 0 };
+                return;
+            }
+            const src = video.currentSrc || '';
+            if (advanceTrack.video !== video || advanceTrack.src !== src) {
+                advanceTrack = { video: video, src: src, lastTime: video.currentTime || 0, nearEndAt: 0, duration: duration };
+                return;
+            }
+            const t = video.currentTime || 0;
+            if (!video.paused && t >= duration - 1.2) {
+                advanceTrack.nearEndAt = now;
+            }
+            const wrapped = advanceTrack.nearEndAt > 0 && now - advanceTrack.nearEndAt < 3000 &&
+                advanceTrack.lastTime >= duration - 1.5 && t < 1.0 &&
+                advanceTrack.lastTime - t > duration - 2.5;
+            advanceTrack.lastTime = t;
+            advanceTrack.duration = duration;
+            if (wrapped && !video.paused) advanceToNextShort();
+        }, 400);
     """
 
     private const val SKIP_OBSERVERS_JS = """
@@ -766,7 +913,7 @@ object AdBlockInjector {
             if (!document.head) document.addEventListener('DOMContentLoaded', install, {once:true});
         """ else ""
 
-    private fun youtubeJs(layers: Layers): String = buildString {
+    private fun youtubeJs(layers: Layers, shortsAutoAdvance: Boolean = true): String = buildString {
         append(STATS_JS)
         append(VISIBILITY_JS)
         append(PIP_VIEWPORT_JS)
@@ -776,7 +923,7 @@ object AdBlockInjector {
             append(FETCH_HOOK_JS.replace("__TOTO_ADUNIT__", layers.adunitRewrite.toString()))
         }
         if (layers.skipAssist) append(SKIP_JS)
-        append(MEDIA_JS)
+        append(MEDIA_JS.replace("__TOTO_SHORTS_AUTO_ADVANCE__", shortsAutoAdvance.toString()))
         if (layers.skipAssist) append(SKIP_OBSERVERS_JS)
         append(RATE_JS)
     }
@@ -786,12 +933,12 @@ object AdBlockInjector {
      * 全フレームへ入るため、初回player応答にもpruneフックが間に合う。
      * 二重注入（フォールバック経路との重なり）では何もしない。
      */
-    private fun buildYoutubeScript(layers: Layers): String = """
+    private fun buildYoutubeScript(layers: Layers, shortsAutoAdvance: Boolean = true): String = """
         (function() {
             if (window.__totoAdBlockInstalled) return;
             window.__totoAdBlockInstalled = true;
             ${cssInstallJs(layers)}
-            ${youtubeJs(layers)}
+            ${youtubeJs(layers, shortsAutoAdvance)}
         })();
         """.trimIndent()
 
@@ -812,7 +959,7 @@ object AdBlockInjector {
     }
 
     /** DOCUMENT_START_SCRIPT未対応時のフォールバック（onPageStartedで評価する合体版）。 */
-    fun fallbackScript(layers: Layers): String = """
+    fun fallbackScript(layers: Layers, shortsAutoAdvance: Boolean = true): String = """
         (function() {
             const host = (location.hostname || '').toLowerCase();
             const isYoutube = /(^|\.)youtube\.com${'$'}/.test(host) || /(^|\.)youtube-nocookie\.com${'$'}/.test(host);
@@ -820,7 +967,7 @@ object AdBlockInjector {
                 if (window.__totoAdBlockInstalled) return;
                 window.__totoAdBlockInstalled = true;
                 ${cssInstallJs(layers)}
-                ${youtubeJs(layers)}
+                ${youtubeJs(layers, shortsAutoAdvance)}
             } else {
                 ${buildGenericScript(layers)}
             }
@@ -839,10 +986,10 @@ object AdBlockInjector {
      * 間に合わないが、SPA遷移以降の応答には効く）。
      * 登録はWebView生成時に固定されるため、広告トグルの切替は新規タブから反映される。
      */
-    fun inject(webView: WebView, layers: Layers = Layers()): Boolean {
+    fun inject(webView: WebView, layers: Layers = Layers(), shortsAutoAdvance: Boolean = true): Boolean {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return false
         return runCatching {
-            WebViewCompat.addDocumentStartJavaScript(webView, buildYoutubeScript(layers), YOUTUBE_ORIGIN_RULES)
+            WebViewCompat.addDocumentStartJavaScript(webView, buildYoutubeScript(layers, shortsAutoAdvance), YOUTUBE_ORIGIN_RULES)
             val generic = buildGenericScript(layers)
             if (generic.isNotBlank()) {
                 WebViewCompat.addDocumentStartJavaScript(webView, generic, setOf("*"))

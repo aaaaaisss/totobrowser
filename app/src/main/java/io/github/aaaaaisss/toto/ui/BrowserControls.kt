@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -151,7 +152,7 @@ fun AddressBar(
             BasicTextField(
                 value = textFieldValue,
                 onValueChange = { updated -> textFieldValue = updated; onValueChange(updated.text) },
-                modifier = Modifier.weight(1f).height(40.dp).clip(RoundedCornerShape(50)).background(Color(0xFF474747))
+                modifier = Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(50)).background(Color(0xFF474747))
                     .focusRequester(focusRequester).onFocusChanged { focus ->
                         if (focus.isFocused && !isEditing) {
                             // ×ボタンで消去した直後のフォーカス獲得では、onEditingStarted()を呼ぶと
@@ -202,7 +203,7 @@ fun AddressBar(
                                     focusRequester.requestFocus()
                                     keyboardController?.show()
                                 },
-                                modifier = Modifier.size(32.dp)
+                                modifier = Modifier.size(36.dp)
                             ) {
                                 Icon(Icons.Default.Close, contentDescription = "入力を消去", modifier = Modifier.size(18.dp), tint = Color.White)
                             }
@@ -212,19 +213,20 @@ fun AddressBar(
             )
             IconButton(
                 onClick = onTranslate,
-                modifier = Modifier.size(40.dp),
+                modifier = Modifier.size(44.dp),
                 colors = IconButtonDefaults.iconButtonColors(containerColor = BottomBarButton, contentColor = BottomBarText)
             ) { Icon(Icons.Default.Translate, contentDescription = "このページを日本語へ翻訳") }
             IconButton(
                 onClick = onRefresh,
-                modifier = Modifier.size(40.dp),
+                modifier = Modifier.size(44.dp),
                 colors = IconButtonDefaults.iconButtonColors(containerColor = BottomBarButton, contentColor = BottomBarText)
             ) { Icon(Icons.Default.Refresh, contentDescription = "再読み込み") }
         }
         if (progress in 1..99) {
             androidx.compose.material3.LinearProgressIndicator(
                 progress = { progress / 100f },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 1.dp)
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 1.dp),
+                trackColor = Color(0xFF2A3442)
             )
         }
     }
@@ -321,7 +323,7 @@ private fun NavButton(
     IconButton(
         onClick = onClick,
         enabled = enabled,
-        modifier = Modifier.size(if (emphasized) 44.dp else 40.dp),
+        modifier = Modifier.size(if (emphasized) 48.dp else 44.dp),
         colors = IconButtonDefaults.iconButtonColors(
             containerColor = if (emphasized) BottomBarButtonEmphasis else BottomBarButton,
             contentColor = BottomBarText,
@@ -372,19 +374,19 @@ fun TabBar(tabs: List<BrowserTab>, selectedTabId: String?, onSelect: (String) ->
                     Text(
                         tab.title.ifBlank { "ホーム" },
                         color = BottomBarText,
-                        modifier = Modifier.width(42.dp),
+                        modifier = Modifier.widthIn(min = 42.dp, max = 96.dp),
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.labelMedium
                     )
-                    IconButton(onClick = { onClose(tab.id) }, modifier = Modifier.size(25.dp), colors = IconButtonDefaults.iconButtonColors(contentColor = BottomBarText)) {
+                    IconButton(onClick = { onClose(tab.id) }, modifier = Modifier.size(32.dp), colors = IconButtonDefaults.iconButtonColors(contentColor = BottomBarText)) {
                         Icon(Icons.Default.Close, contentDescription = "${tab.title} を閉じる", modifier = Modifier.size(16.dp))
                     }
                 }
             }
         }
-        IconButton(onClick = onAdd, modifier = Modifier.size(34.dp), colors = IconButtonDefaults.iconButtonColors(containerColor = BottomBarButton, contentColor = BottomBarText)) {
+        IconButton(onClick = onAdd, modifier = Modifier.size(40.dp), colors = IconButtonDefaults.iconButtonColors(containerColor = BottomBarButton, contentColor = BottomBarText)) {
             Icon(Icons.Default.Add, contentDescription = "新しいタブ")
         }
     }

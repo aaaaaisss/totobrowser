@@ -182,6 +182,13 @@ class BrowserWebViewRegistry(
         }
         val entry = entries[tab.id] ?: Entry(createWebView(tab.id, settings)).also { entries[tab.id] = it }
         entry.callbacks = callbacks
+        if (entry.settings.shortsAutoAdvance != settings.shortsAutoAdvance) {
+            // document-start登録は生成時固定のため、既存タブへはsetterで即時反映する。
+            entry.webView.evaluateJavascript(
+                "(function(){try{if(window.__totoSetShortsAutoAdvance)window.__totoSetShortsAutoAdvance(${settings.shortsAutoAdvance});}catch(_e){}})();",
+                null
+            )
+        }
         entry.settings = settings
         entry.adBlockingEnabled = settings.adBlockingEnabled
         ensureYoutubePictureInPictureScript(entry)
@@ -512,15 +519,9 @@ class BrowserWebViewRegistry(
                   node.setAttribute('data-toto-pip-ancestor','1');
                   node=node.parentElement;
                 }
-                var vw=active.videoWidth||0, vh=active.videoHeight||0;
-                if(vw<=0 || vh<=0){ var r=active.getBoundingClientRect(); vw=Math.max(1,r.width); vh=Math.max(1,r.height); }
-                var cw=Math.max(1,window.innerWidth), ch=Math.max(1,window.innerHeight);
-                var scale=Math.min(cw/vw,ch/vh);
-                var rw=Math.max(1,Math.round(vw*scale)), rh=Math.max(1,Math.round(vh*scale));
-                document.documentElement.style.setProperty('--toto-pip-video-width',rw+'px');
-                document.documentElement.style.setProperty('--toto-pip-video-height',rh+'px');
-                document.documentElement.style.setProperty('--toto-pip-video-left',Math.round((cw-rw)/2)+'px');
-                document.documentElement.style.setProperty('--toto-pip-video-top',Math.round((ch-rh)/2)+'px');
+                // 隔離CSSは100vw/100vh + object-fit:containで窓に収める。
+                // 以前あったCSS変数による寸法指定は未使用で、遷移前の寸法を
+                // 固定してしまうため置かない。
                 active.setAttribute('data-toto-pip-video','1');
                 window.__totoBrowserInlinePipVideo=active;
                 // PiP窓の小さい寸法をページへ見せない（プレーヤーが止まる経路を断つ）。
@@ -605,7 +606,8 @@ class BrowserWebViewRegistry(
      * PiPからアプリへ復帰するケースでは呼ばない（再生継続が正しい）。
      */
     fun pauseMediaAfterPipClose(tabId: String) {
-        entries[tabId]?.webView?.evaluateJavascript(
+        val webView = entries[tabId]?.webView ?: return
+        webView.evaluateJavascript(
             """
             (function(){
               try { document.dispatchEvent(new CustomEvent('toto-user-intent', {detail: 'pause'})); } catch (_) {}
@@ -618,6 +620,9 @@ class BrowserWebViewRegistry(
             """.trimIndent(),
             null
         )
+        // 破棄経路（最近のアプリから消す等）ではJS評価が届かないことがあるため、
+        // ネイティブ側でもWebViewを止める。復帰時はresumeWebViewRenderingが再開する。
+        runCatching { webView.onPause() }
     }
 
     /** PiP寸法偽装の明示切替。全画面custom view経由のPiPなど、prepareを通らない経路から使う。冪等。 */
@@ -912,7 +917,8 @@ class BrowserWebViewRegistry(
         // document-start scriptはWebView生成時に登録されるため、切替は新規タブから反映される。
         adDocumentStartSupported = AdBlockInjector.inject(
             this,
-            if (settings.adBlockingEnabled) AdBlockInjector.Layers() else AdBlockInjector.Layers.ALL_OFF
+            if (settings.adBlockingEnabled) AdBlockInjector.Layers() else AdBlockInjector.Layers.ALL_OFF,
+            settings.shortsAutoAdvance
         )
         if (YOUTUBE_SAVE_DATA && settings.adBlockingEnabled && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             runCatching {
@@ -1141,7 +1147,7 @@ class BrowserWebViewRegistry(
                 } else {
                     AdBlockInjector.Layers.ALL_OFF
                 }
-                view.evaluateJavascript(AdBlockInjector.fallbackScript(layers), null)
+                view.evaluateJavascript(AdBlockInjector.fallbackScript(layers, entry?.settings?.shortsAutoAdvance ?: true), null)
             }
             entry?.callbacks?.onPageStarted(tabId, url)
         }
